@@ -529,6 +529,8 @@ var TableDriver = class {
     const request = [
       {
         appendCells: {
+          // Google drops the values when only tableId is given: sheetId is required too.
+          sheetId,
           tableId: meta.tableId,
           rows: rows.map((r) => ({
             values: Array.from({ length: width }, (_, i) => cellData(r[i] ?? null))

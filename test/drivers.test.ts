@@ -126,13 +126,14 @@ describe("TableDriver", () => {
     expect(a.of("getValues").at(-1)!.args[0]).toBe("'Items Tab'!B4:D5");
   });
 
-  it("appends with appendCells + tableId and typed values", async () => {
+  it("appends with appendCells + sheetId + tableId and typed values", async () => {
     const a = api();
     const d = new TableDriver(a, { tableName: "items", tabName: "Items Tab", existing: true });
     await d.init(cols, { migrate: true });
     await d.append([["x", "=1+1", 5], ["y", null, true]]);
     const [req] = a.of("batchUpdate").at(-1)!.args[0] as any[];
     expect(req.appendCells.tableId).toBe("t1");
+    expect(req.appendCells.sheetId).toBe(7); // without it Google drops the values
     expect(req.appendCells.rows[0].values).toEqual([
       { userEnteredValue: { stringValue: "x" } },
       { userEnteredValue: { stringValue: "=1+1" } }, // stays text, never a formula
