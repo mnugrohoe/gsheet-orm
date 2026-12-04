@@ -1,6 +1,6 @@
 {
   "name": "@mnugrohoe/gsheet-orm",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Typed ORM for Google Sheets. Tables first, plain tabs as fallback, shard one model over many spreadsheets, join across them.",
   "keywords": [
     "google-sheets",
@@ -12,7 +12,8 @@
     "nextjs",
     "sharding",
     "multi-spreadsheet",
-    "join"
+    "join",
+    "tanstack-intent"
   ],
   "license": "MIT",
   "type": "module",
@@ -45,6 +46,7 @@
   },
   "files": [
     "dist",
+    "skills",
     "README.md",
     "LICENSE"
   ],

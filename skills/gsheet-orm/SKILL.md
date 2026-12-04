@@ -1,0 +1,105 @@
+---
+name: gsheet-orm
+description: Use @mnugrohoe/gsheet-orm to read and write Google Sheets as typed models. Covers GSheetDB setup, schemas and field options, computed (formula) columns, row ids and healing, partial updates, model options for existing spreadsheets, caching, errors, sharding, joins and tests with MemoryDriver. Load before adding or changing a model, a query or a write against Google Sheets.
+license: MIT
+metadata:
+  author: mnugrohoe
+  source: https://github.com/mnugrohoe/gsheet-orm
+---
+
+# gsheet-orm
+
+Typed ORM for Google Sheets. A model maps to a Sheets Table (preferred) or a plain tab. The full reference is `docs/API.md` in the package; this skill is the short version plus the mistakes to avoid.
+
+## Setup
+
+```ts
+import { GSheetDB } from "@mnugrohoe/gsheet-orm";
+
+const db = new GSheetDB({
+  spreadsheetId: process.env.SHEET_ID,
+  credentials: { clientEmail: process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL!, privateKey: process.env.GOOGLE_PRIVATE_KEY! },
+});
+```
+
+- With no options it reads `GOOGLE_SERVICE_ACCOUNT_EMAIL` and `GOOGLE_PRIVATE_KEY`. A literal `\n` in the key is turned into a newline.
+- Server code only. The service account key never reaches the browser.
+- Share the spreadsheet with the service account email, or every call fails with `API`.
+
+## Schema
+
+```ts
+const Transaction = db.model("transaction", {
+  date: { type: "date", required: true },
+  amount: { type: "number", required: true },
+  kind: { type: "string", enum: ["income", "expense"] as const },
+  account_name: { type: "string", computed: true },   // formula column in the sheet
+  updated_at: { type: "date", auto: "update" },
+});
+```
+
+- Types: `string`, `number`, `boolean`, `date`, `json`. Empty cells read as `null`.
+- Options: `required`, `unique`, `default` (value or function), `enum` (string, use `as const`), `auto` (`"create"` or `"update"`, date only), `computed`.
+- `computed: true` for anything the sheet fills (formula, lookup). It is read only, typed `T | null`, never written, never added by `migrate`, and cannot be combined with `required`, `unique`, `default` or `auto`. Passing it to `create` or `update` throws `VALIDATION`.
+- `id` is reserved. Every row has `id: string`.
+
+## Model options for a spreadsheet you already have
+
+Set these when the sheet is maintained by people, so the app never changes its structure:
+
+```ts
+db.model("transaction", schema, {
+  source: "table",        // Tables only; a tab with data but no Table throws SCHEMA
+  create: false,          // a missing tab or table throws SCHEMA instead of being created
+  migrate: false,         // a missing column throws SCHEMA instead of being added
+  idColumn: "app_id",     // an existing id column; do not also declare it as a field
+  healIds: true,          // with a custom idColumn healing is off unless set
+  generateId: v7,         // e.g. UUID v7 from "uuid", sortable by creation time
+  cache: { ttlMs: 5_000 },
+});
+```
+
+An app with many models should wrap `db.model` once with its defaults (a `defineModel(name, schema)` helper that returns a lazy getter), so every model gets the same options and the client is only built on first use.
+
+## Reading and writing
+
+```ts
+await Transaction.findMany({ where: { kind: "expense", amount: { gte: 100_000 } }, orderBy: { field: "date", dir: "desc" }, limit: 50 });
+await Transaction.findById(id);
+await Transaction.create({ date: new Date(), amount: 25_000, kind: "expense" });
+await Transaction.updateById(id, { amount: 30_000 });
+await Transaction.deleteById(id);
+```
+
+- Updates are partial: only the cells you pass (plus `auto: "update"` dates) are written. Formulas, computed columns, columns outside the schema and hand edits to other fields survive.
+- Id healing writes only the id cell and empty `auto` dates of rows typed in by hand.
+- Values are written raw: `"=1+1"` is stored as text, never run.
+- Every update or delete reads first, so it costs at least two API calls. Mind the quota (about 60 reads per minute per user); use `cache` for read-heavy pages and `{ fresh: true }` when a read must skip it.
+- No transactions or locks. Two writers can race; `unique` is checked against the last read only.
+- A Sheets Table may or may not fill a formula column for a row added through the API. Until it does, the new row's computed values read as `null`; do not treat that as an error.
+
+## Errors
+
+Every error is a `GSheetError` with `code`: `CONFIG`, `SCHEMA`, `VALIDATION`, `UNIQUE`, `SHARD`, `API` (`cause` holds Google's error). Map them to user messages at the boundary; never show raw Google errors.
+
+## Sharding and joins
+
+- Give `GSheetDB` a `shards` list (spreadsheet per year or id range) and a model `partitionBy: "date"`, and its rows are split across spreadsheets. `partitionBy` cannot be a computed field. `findPage`, `pages` and `findLatest` read newest first without loading every shard.
+- `Orders.join(Customer, { on: ["customerId", "id"], as: "customer" })` joins in memory, across spreadsheets too.
+
+## Tests
+
+```ts
+import { MemoryDriver } from "@mnugrohoe/gsheet-orm/testing";
+const Item = new GSheetDB().model("items", schema, { driver: new MemoryDriver({ kind: "table" }) });
+```
+
+Use `MemoryDriver` so tests never touch Google. `header` and `rows` seed hand-made data. On Windows, `toThrow(GSheetError)` can fail across vitest workers now and then; match the message or `code` instead.
+
+## Common mistakes
+
+- Declaring the `idColumn` header as a field too.
+- Leaving `create` and `migrate` on for a sheet people edit: the library may add tabs or columns.
+- Writing a formula column instead of marking it `computed`.
+- Calling it from client components or exposing the service account key.
+- Expecting a hand edit in Sheets to show up before the cache TTL ends.

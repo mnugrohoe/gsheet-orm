@@ -3,6 +3,7 @@
 ## Scope
 - gsheet-orm is a **general** ORM for Google Sheets. Features asked for by one app (for example Prime) are built as general options, never as app-specific code or defaults.
 - Public behaviour is documented in `README.md` and `docs/API.md` in the same change. `test/docs.test.ts` runs the documented examples.
+- `skills/gsheet-orm/SKILL.md` is the agent-facing summary. Update it in the same change as any public API or default it describes.
 
 ## Git workflow (set by the owner)
 - Work on the `claude` branch. Commit without asking, in small commits.

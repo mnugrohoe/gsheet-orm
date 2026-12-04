@@ -277,6 +277,10 @@ db.sharded("orders", schema, {
 });
 ```
 
+## Agent skill
+
+The package ships `skills/gsheet-orm/SKILL.md` for AI coding agents. In an app that uses [TanStack Intent](https://tanstack.com/intent), add `"@mnugrohoe/gsheet-orm"` to `intent.skills` in its `package.json`, then `pnpm exec intent load @mnugrohoe/gsheet-orm#gsheet-orm`.
+
 ## Limits to know about
 
 - Every read loads the whole table or tab (of each spreadsheet it touches) and filters in memory. That is fine for thousands of rows. Mind the Sheets API quota (about 60 reads per minute per user), and use `cache` for read-heavy pages.
