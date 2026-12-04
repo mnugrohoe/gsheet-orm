@@ -1,4 +1,14 @@
-type Cell = string | number | boolean | null;
+/**
+ * A formula to write with the spreadsheet's own parsing (USER_ENTERED). `{{col:N}}` in it is replaced
+ * by the cell of header column N in the row being written, for example `E7`.
+ */
+interface FormulaCell {
+    formula: string;
+}
+type Cell = string | number | boolean | null | FormulaCell;
+declare const isFormula: (c: unknown) => c is FormulaCell;
+/** Replaces `{{col:N}}` with the A1 cell of header column N in row `rowNum`. */
+declare function renderFormula(template: string, rowNum: number, letterOf: (index: number) => string): string;
 type DateFormat = "serial" | "iso";
 interface ColumnSpec {
     name: string;
@@ -64,6 +74,14 @@ interface FieldDef {
      * A computed column is never added by the library; when it is missing from the sheet it reads as null.
      */
     computed?: boolean;
+    /**
+     * A formula the library writes into this column for every row it adds. It implies `computed`
+     * (read only, never in create or update input) and the column is created like any other.
+     * Write it the way you would type it in this spreadsheet, with its locale's argument separator
+     * (`;` in many locales, `,` in en_US). `{column}` is that column's cell in the same row, and
+     * `{id}` the id column's. Example: `=XLOOKUP({category_id};Category[id];Category[name];"")`.
+     */
+    formula?: string;
 }
 type Schema = Record<string, FieldType | FieldDef>;
 type TypeName<F> = F extends FieldType ? F : F extends {
@@ -75,15 +93,19 @@ type EnumOf<F> = F extends {
 type Base<T> = T extends "string" ? string : T extends "number" ? number : T extends "boolean" ? boolean : T extends "date" ? Date : unknown;
 type ValueOf<F> = ([EnumOf<F>] extends [never] ? Base<TypeName<F>> : EnumOf<F>) | (F extends {
     computed: true;
+} | {
+    formula: string;
 } ? null : F extends {
     required: true;
 } ? never : F extends {
     auto: "create" | "update";
 } ? never : null);
-/** Keys of fields the model writes (every field except `computed` ones). */
+/** Keys of fields the model writes (every field except `computed` and `formula` ones). */
 type WritableKeys<S extends Schema> = {
     [K in keyof S]: S[K] extends {
         computed: true;
+    } | {
+        formula: string;
     } ? never : K;
 }[keyof S];
 type SystemFields = {
@@ -183,4 +205,4 @@ interface ModelOptions {
     driver?: Driver;
 }
 
-export { type CreateInput as C, type Driver as D, type FindOptions as F, type InferRow as I, type ModelOptions as M, type OrderBy as O, type Row as R, type Schema as S, type UpdateInput as U, type Where as W, type DateFormat as a, type ColumnSpec as b, type RawRow as c, type Cell as d, type RowUpdate as e, type FieldDef as f, type FieldType as g, type Operator as h, type SystemFields as i, type WritableKeys as j, cellRuns as k };
+export { type CreateInput as C, type Driver as D, type FindOptions as F, type InferRow as I, type ModelOptions as M, type OrderBy as O, type Row as R, type Schema as S, type UpdateInput as U, type Where as W, type DateFormat as a, type ColumnSpec as b, type RawRow as c, type Cell as d, type RowUpdate as e, type FieldDef as f, type FieldType as g, type FormulaCell as h, type Operator as i, type SystemFields as j, type WritableKeys as k, cellRuns as l, isFormula as m, renderFormula as r };

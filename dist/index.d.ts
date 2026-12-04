@@ -1,6 +1,6 @@
 import { sheets_v4 } from '@googleapis/sheets';
-import { W as Where, O as OrderBy, S as Schema, M as ModelOptions, F as FindOptions, R as Row, C as CreateInput, U as UpdateInput, D as Driver, a as DateFormat, b as ColumnSpec, c as RawRow, d as Cell, e as RowUpdate } from './types-BPyFbZCg.js';
-export { f as FieldDef, g as FieldType, I as InferRow, h as Operator, i as SystemFields, j as WritableKeys, k as cellRuns } from './types-BPyFbZCg.js';
+import { W as Where, O as OrderBy, S as Schema, M as ModelOptions, F as FindOptions, R as Row, C as CreateInput, U as UpdateInput, D as Driver, a as DateFormat, b as ColumnSpec, c as RawRow, d as Cell, e as RowUpdate } from './types-CAFvfhN_.js';
+export { f as FieldDef, g as FieldType, h as FormulaCell, I as InferRow, i as Operator, j as SystemFields, k as WritableKeys, l as cellRuns, m as isFormula, r as renderFormula } from './types-CAFvfhN_.js';
 
 interface ClientOptions {
     /** Default spreadsheet. Optional when every model passes its own (or uses shards). */
@@ -50,10 +50,11 @@ interface SheetsApiLike {
     batchUpdate(requests: unknown[]): Promise<any>;
     getValues(range: string): Promise<unknown[][]>;
     updateValues(range: string, values: unknown[][]): Promise<void>;
+    /** `input` "USER_ENTERED" parses the values like typing (used for formulas only). Default "RAW". */
     batchUpdateValues(data: {
         range: string;
         values: unknown[][];
-    }[]): Promise<void>;
+    }[], input?: "RAW" | "USER_ENTERED"): Promise<void>;
     appendValues(range: string, values: unknown[][]): Promise<void>;
     /**
      * Optional: which cells of a range hold a formula (true) rather than a value. Rendered values cannot
@@ -79,7 +80,7 @@ declare class SheetsApi implements SheetsApiLike {
     batchUpdateValues(data: {
         range: string;
         values: unknown[][];
-    }[]): Promise<void>;
+    }[], input?: "RAW" | "USER_ENTERED"): Promise<void>;
     formulaMask(range: string): Promise<boolean[][]>;
     appendValues(range: string, values: unknown[][]): Promise<void>;
 }
@@ -126,6 +127,9 @@ declare class Model<S extends Schema = Schema> {
     private readonly idColumn;
     private readonly autoFields;
     private readonly computedFields;
+    /** Fields with a `formula`, and their template once the header is known (`{{col:N}}` placeholders). */
+    private readonly formulaFields;
+    private formulas;
     /** Columns the model reads: the id column and every field. */
     private readonly managed;
     /** Columns the model writes: the id column and every field that is not computed. */
@@ -145,6 +149,11 @@ declare class Model<S extends Schema = Schema> {
     /** Connects, creates the tab/table if allowed and adds missing columns. Runs automatically. */
     sync(): Promise<void>;
     private init;
+    /**
+     * `{column}` -> `{{col:N}}` (N = header position). `{id}` is the id column. Braces that do not hold a
+     * name, such as the array literal `{1;2}`, are left alone; an unknown name is a SCHEMA error.
+     */
+    private compileFormula;
     /** Property name of a column: the id column is exposed as `id`. */
     private prop;
     private typeOf;
@@ -178,6 +187,11 @@ declare class Model<S extends Schema = Schema> {
      */
     importMany(rows: CreateInput<S>[]): Promise<Row<S>[]>;
     private insert;
+    /**
+     * Writes the formula cells of the rows just added. Google may place appended rows in an empty row
+     * of the table, so the row numbers are read back by id first instead of being guessed.
+     */
+    private writeFormulas;
     update(where: Where<Row<S>>, data: UpdateInput<S>): Promise<Row<S>[]>;
     private applyUpdate;
     private requireId;

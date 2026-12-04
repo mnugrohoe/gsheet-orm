@@ -124,14 +124,14 @@ export class ShardedModel<S extends Schema = Schema> {
       .filter(([, d]) => typeof d !== "string" && d.auto === "update")
       .map(([k]) => k);
     this.computed = Object.entries(schema)
-      .filter(([, d]) => typeof d !== "string" && d.computed)
+      .filter(([, d]) => typeof d !== "string" && (d.computed || d.formula !== undefined))
       .map(([k]) => k);
     this.fill = {
       auto: typeof def !== "string" && Boolean(def?.auto),
       default: typeof def === "string" ? undefined : def?.default,
     };
     const computedPartition = schema[partitionBy];
-    if (typeof computedPartition !== "string" && computedPartition?.computed) {
+    if (typeof computedPartition !== "string" && (computedPartition?.computed || computedPartition?.formula !== undefined)) {
       throw new GSheetError("SCHEMA", `[${name}] partitionBy "${partitionBy}" cannot be a computed field`);
     }
 

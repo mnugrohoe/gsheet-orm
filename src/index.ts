@@ -13,8 +13,8 @@ export type { ErrorCode } from "./errors.js";
 export type { ShardDef, ShardedOptions, PartitionedModelOptions, FindPageOptions, Page } from "./sharded.js";
 export type { GSheetDBOptions } from "./db.js";
 export type { Queryable, JoinOptions, Joined, JoinType } from "./join.js";
-export { cellRuns } from "./drivers/driver.js";
-export type { Driver, ColumnSpec, Cell, RawRow, RowUpdate, DateFormat } from "./drivers/driver.js";
+export { cellRuns, isFormula, renderFormula } from "./drivers/driver.js";
+export type { Driver, ColumnSpec, Cell, FormulaCell, RawRow, RowUpdate, DateFormat } from "./drivers/driver.js";
 export type {
   FieldType,
   FieldDef,

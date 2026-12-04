@@ -151,6 +151,7 @@ A new Table has one empty body row (Google cannot add rows to a Table without on
 | `enum`     | `"string"`  | Allowed values. Validated on write. Becomes a dropdown column in a new table. Use `as const` for literal types. |
 | `auto`     | `"date"`    | `"create"`: set to now when the row is created. `"update"`: set to now on create and on every update. See [timestamps](#row-id-and-timestamps). |
 | `computed` | all         | Read-only column filled by the sheet (a formula or lookup). See [computed columns](#computed-columns). |
+| `formula`  | all         | A formula the library writes into every row it adds. Read only, like `computed`. See [formula columns](#formula-columns). |
 
 ### Computed columns
 
@@ -170,7 +171,28 @@ const Transaction = db.model("transaction", {
 });
 ```
 
-Whether a Sheets Table fills a formula column for a row added through the API depends on the sheet. Until it does, a new row's computed values read as `null`.
+A Sheets Table copies its formulas only into rows added empty, so a row the library adds gets none. Use [`formula`](#formula-columns) to have the library write them.
+
+### Formula columns
+
+`formula` defines a column's formula in the schema. The library writes it into every row it adds, so app rows get the same formulas as rows typed in Sheets.
+
+```ts
+const Transaction = db.model("transaction", {
+  date: { type: "date", required: true },
+  category_id: { type: "string", required: true },
+  category_name: { type: "string", formula: '=XLOOKUP({category_id};category[id];category[name];"")' },
+  amount: { type: "number", required: true },
+  label: { type: "string", formula: '=TEXT({date};"yymmdd")&"-"&{id}' },
+});
+```
+
+- `{column}` is that column's cell in the same row, for example `E7`; `{id}` is the id column's. Braces that hold no name, such as the array literal `{1;2}`, are left as they are. An unknown `{name}` throws `SCHEMA` when the model connects.
+- Write the formula as you would type it in that spreadsheet, with its locale's argument separator: `;` in many locales (for example `in_ID`, `de_DE`), `,` in `en_US`. A formula with the wrong separator is stored but shows `#ERROR!`. Structured references to Tables (`category[name]`) work.
+- It starts with `=` (`SCHEMA` otherwise). It implies `computed`: read only, typed `T | null`, not accepted in `create` or `update`, and it cannot be combined with `required`, `unique`, `default` or `auto`.
+- Unlike `computed`, the column is created (and added by `migrate`) like any other field.
+- How it is written: the rows are added first, then the library reads back where each new row landed (by id) and writes its formula cells with the spreadsheet's own parsing. That is one extra read and one extra write per `create`/`createMany`, and only for models with formula fields. Updates never touch formula cells.
+- The row returned by `create` has `null` in formula fields. Read the row again to get the computed values.
 
 ### Row id and timestamps
 
@@ -852,7 +874,8 @@ Most apps never need these.
 
 - **`db.apiFor(spreadsheetId)`** returns a `SheetsApi` with `listSheets`, `batchUpdate`, `getValues`, `updateValues`, `batchUpdateValues`, `appendValues`. It retries like the models do.
 - **Custom storage.** Implement the exported `Driver` interface (`init`, `read`, `append`, `update`, `remove`, plus `kind` and `dateFormat`) and pass it as `driver`. In `update`, a cell that is `undefined` must be left untouched (`RowUpdate`); `cellRuns(values)` splits a row into the runs to write. `TableDriver`, `SheetDriver` and `resolveDriver` are exported too.
-- **Own HTTP client.** `SheetsApiLike` is the small interface the drivers need. Pass it to `resolveDriver` if you want a different transport. Its optional `formulaMask(range)` tells which cells hold a formula; without it, emptying a Table clears its kept row completely.
+- **Own driver.** `append` and `update` may receive a `FormulaCell` (`{ formula }`, see `isFormula` and `renderFormula`). `append` leaves those cells empty; `update` writes them parsed like typing.
+- **Own HTTP client.** `SheetsApiLike` is the small interface the drivers need. `batchUpdateValues(data, input?)` takes `"USER_ENTERED"` for formula cells. Pass it to `resolveDriver` if you want a different transport. Its optional `formulaMask(range)` tells which cells hold a formula; without it, emptying a Table clears its kept row completely.
 
 ---
 

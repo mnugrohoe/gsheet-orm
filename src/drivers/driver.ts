@@ -1,6 +1,56 @@
 import type { FieldType } from "../types.js";
 
-export type Cell = string | number | boolean | null;
+/**
+ * A formula to write with the spreadsheet's own parsing (USER_ENTERED). `{{col:N}}` in it is replaced
+ * by the cell of header column N in the row being written, for example `E7`.
+ */
+export interface FormulaCell {
+  formula: string;
+}
+
+export type Cell = string | number | boolean | null | FormulaCell;
+
+export const isFormula = (c: unknown): c is FormulaCell =>
+  typeof c === "object" && c !== null && typeof (c as FormulaCell).formula === "string";
+
+/** Replaces `{{col:N}}` with the A1 cell of header column N in row `rowNum`. */
+export function renderFormula(template: string, rowNum: number, letterOf: (index: number) => string): string {
+  return template.replace(/\{\{col:(\d+)\}\}/g, (_, i) => `${letterOf(Number(i))}${rowNum}`);
+}
+
+/**
+ * Splits row updates into ranges: plain values (written RAW, never parsed) and formulas
+ * (written USER_ENTERED, one cell each). `colOffset` is the 0-based sheet column of header column 0.
+ */
+export function valueRanges(
+  q: string,
+  rows: RowUpdate[],
+  width: number,
+  colOffset: number,
+  colLetter: (n: number) => string,
+): { raw: { range: string; values: unknown[][] }[]; formulas: { range: string; values: unknown[][] }[] } {
+  const raw: { range: string; values: unknown[][] }[] = [];
+  const formulas: { range: string; values: unknown[][] }[] = [];
+  for (const { rowNum, values } of rows) {
+    const cells = values.slice(0, width);
+    for (const { start, cells: run } of cellRuns(cells.map((c) => (isFormula(c) ? undefined : c)))) {
+      const from = colOffset + start + 1;
+      raw.push({
+        range: `${q}!${colLetter(from)}${rowNum}:${colLetter(from + run.length - 1)}${rowNum}`,
+        values: [run.map((c) => c ?? "")],
+      });
+    }
+    cells.forEach((c, i) => {
+      if (!isFormula(c)) return;
+      const cell = `${colLetter(colOffset + i + 1)}${rowNum}`;
+      formulas.push({
+        range: `${q}!${cell}`,
+        values: [[renderFormula(c.formula, rowNum, (n) => colLetter(colOffset + n + 1))]],
+      });
+    });
+  }
+  return { raw, formulas };
+}
 export type DateFormat = "serial" | "iso";
 
 export interface ColumnSpec {

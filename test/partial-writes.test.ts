@@ -72,7 +72,7 @@ describe("drivers write only the given cells", () => {
     const d = new SheetDriver(api, { tabName: "Items", existing: true, create: false });
     await d.init([{ name: "a", type: "string" }], { migrate: false });
     await d.update([{ rowNum: 2, values: [undefined, undefined] }]);
-    expect(writes[0]).toEqual([]);
+    expect(writes).toHaveLength(0); // no call at all
   });
 });
 

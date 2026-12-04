@@ -2,7 +2,7 @@ import { colLetter, quoteSheet } from "../a1.js";
 import type { SheetsApiLike, TableMeta } from "../client.js";
 import { GSheetError } from "../errors.js";
 import { ROW_BUFFER, addColumnsRequest, addRowsRequest, isGridError } from "./grow.js";
-import { cellRuns, type Cell, type ColumnSpec, type DateFormat, type Driver, type RawRow, type RowUpdate } from "./driver.js";
+import { cellRuns, isFormula, valueRanges, type Cell, type ColumnSpec, type DateFormat, type Driver, type RawRow, type RowUpdate } from "./driver.js";
 
 // Dates get no column type: a DATE or DATE_TIME column always shows US month/day order, whatever
 // the spreadsheet locale. They get a DATE_TIME cell format instead (see createTable), which follows the locale.
@@ -33,8 +33,9 @@ export function columnProperty(c: ColumnSpec, index: number) {
   };
 }
 
+// formula cells are written afterwards with update(), once the row numbers are known
 const cellData = (v: Cell) =>
-  v === null
+  v === null || isFormula(v)
     ? {}
     : typeof v === "number"
       ? { userEnteredValue: { numberValue: v } }
@@ -270,7 +271,7 @@ export class TableDriver implements Driver {
       if (!(seed ?? []).some((v) => v !== "" && v != null && v !== false)) {
         const first = Array.from({ length: width }, (_, i) => rows[0]![i] ?? undefined);
         await this.api.batchUpdateValues(
-          cellRuns(first.map((c) => (c === null ? undefined : c))).map(({ start, cells }) => {
+          cellRuns(first.map((c) => (c === null || isFormula(c) ? undefined : c))).map(({ start, cells }) => {
             const from = r.startColumnIndex + start + 1;
             return {
               range: `${q}!${colLetter(from)}${rowNum}:${colLetter(from + cells.length - 1)}${rowNum}`,
@@ -318,16 +319,9 @@ export class TableDriver implements Driver {
     const r = meta.range;
     const q = quoteSheet(meta.sheetTitle);
     const width = this.width(meta);
-    const data = rows.flatMap(({ rowNum, values }) =>
-      cellRuns(values.slice(0, width)).map(({ start, cells }) => {
-        const from = r.startColumnIndex + start + 1;
-        return {
-          range: `${q}!${colLetter(from)}${rowNum}:${colLetter(from + cells.length - 1)}${rowNum}`,
-          values: [cells.map((c) => c ?? "")],
-        };
-      }),
-    );
-    await this.api.batchUpdateValues(data);
+    const { raw, formulas } = valueRanges(q, rows, width, r.startColumnIndex, colLetter);
+    if (raw.length) await this.api.batchUpdateValues(raw);
+    if (formulas.length) await this.api.batchUpdateValues(formulas, "USER_ENTERED");
   }
 
   async remove(rowNums: number[]): Promise<void> {

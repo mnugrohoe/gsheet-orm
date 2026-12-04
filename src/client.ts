@@ -47,7 +47,8 @@ export interface SheetsApiLike {
   batchUpdate(requests: unknown[]): Promise<any>;
   getValues(range: string): Promise<unknown[][]>;
   updateValues(range: string, values: unknown[][]): Promise<void>;
-  batchUpdateValues(data: { range: string; values: unknown[][] }[]): Promise<void>;
+  /** `input` "USER_ENTERED" parses the values like typing (used for formulas only). Default "RAW". */
+  batchUpdateValues(data: { range: string; values: unknown[][] }[], input?: "RAW" | "USER_ENTERED"): Promise<void>;
   appendValues(range: string, values: unknown[][]): Promise<void>;
   /**
    * Optional: which cells of a range hold a formula (true) rather than a value. Rendered values cannot
@@ -210,12 +211,15 @@ export class SheetsApi implements SheetsApiLike {
     );
   }
 
-  async batchUpdateValues(data: { range: string; values: unknown[][] }[]): Promise<void> {
+  async batchUpdateValues(
+    data: { range: string; values: unknown[][] }[],
+    input: "RAW" | "USER_ENTERED" = "RAW",
+  ): Promise<void> {
     if (!data.length) return;
     await this.call(() =>
       this.api.spreadsheets.values.batchUpdate({
         spreadsheetId: this.spreadsheetId,
-        requestBody: { valueInputOption: "RAW", data: data as any[] },
+        requestBody: { valueInputOption: input, data: data as any[] },
       }),
     );
   }

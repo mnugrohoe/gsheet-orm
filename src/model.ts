@@ -35,6 +35,9 @@ export class Model<S extends Schema = Schema> {
   private readonly idColumn: string;
   private readonly autoFields: string[];
   private readonly computedFields: string[];
+  /** Fields with a `formula`, and their template once the header is known (`{{col:N}}` placeholders). */
+  private readonly formulaFields: string[];
+  private formulas = new Map<string, string>();
   /** Columns the model reads: the id column and every field. */
   private readonly managed: Set<string>;
   /** Columns the model writes: the id column and every field that is not computed. */
@@ -65,7 +68,13 @@ export class Model<S extends Schema = Schema> {
           `[${name}] "${key}" is the idColumn, so it is the row's \`id\` property. Remove it from the schema.`,
         );
       }
-      const f: FieldDef = typeof def === "string" ? { type: def } : def;
+      let f: FieldDef = typeof def === "string" ? { type: def } : def;
+      if (f.formula !== undefined) {
+        if (typeof f.formula !== "string" || !f.formula.trim().startsWith("=")) {
+          throw new GSheetError("SCHEMA", `[${name}] "${key}": formula must be a string that starts with "="`);
+        }
+        f = { ...f, computed: true }; // the library writes it, nobody else does
+      }
       if (f.auto && f.type !== "date") {
         throw new GSheetError("SCHEMA", `[${name}] "${key}": auto needs a date field`);
       }
@@ -84,10 +93,12 @@ export class Model<S extends Schema = Schema> {
     }
     this.autoFields = Object.keys(this.fields).filter((k) => this.fields[k]!.auto);
     this.computedFields = Object.keys(this.fields).filter((k) => this.fields[k]!.computed);
+    this.formulaFields = Object.keys(this.fields).filter((k) => this.fields[k]!.formula !== undefined);
     this.columns = [
       { name: this.idColumn, type: "string" },
+      // computed columns belong to the sheet; formula columns are written by the library, so they are created too
       ...Object.entries(this.fields)
-        .filter(([, f]) => !f.computed)
+        .filter(([, f]) => !f.computed || f.formula !== undefined)
         .map(([n, f]) => ({ name: n, type: f.type, enum: f.enum })),
     ];
     this.types = new Map<string, FieldType>([
@@ -131,7 +142,23 @@ export class Model<S extends Schema = Schema> {
         create: o.create ?? true,
       }));
     this.header = await driver.init(this.columns, { migrate: o.migrate ?? true });
+    this.formulas = new Map(this.formulaFields.map((k) => [k, this.compileFormula(k, this.fields[k]!.formula!)]));
     this.driver = driver;
+  }
+
+  /**
+   * `{column}` -> `{{col:N}}` (N = header position). `{id}` is the id column. Braces that do not hold a
+   * name, such as the array literal `{1;2}`, are left alone; an unknown name is a SCHEMA error.
+   */
+  private compileFormula(key: string, formula: string): string {
+    return formula.replace(/\{([A-Za-z_][\w ]*)\}/g, (_whole, name: string) => {
+      const col = name === "id" ? this.idColumn : name;
+      const i = this.header.indexOf(col);
+      if (i < 0) {
+        throw new GSheetError("SCHEMA", `[${this.name}] "${key}": formula refers to {${name}}, which is not a column`);
+      }
+      return `{{col:${i}}}`;
+    });
   }
 
   /* ------------------------------ mapping ------------------------------ */
@@ -354,7 +381,29 @@ export class Model<S extends Schema = Schema> {
     this.assertUnique(records, await this.load(true), true);
     await this.driver!.append(records.map((r) => this.toCells(r)));
     this.invalidate();
+    if (this.formulas.size) await this.writeFormulas(records.map((r) => r.id as string));
     return records as unknown as Row<S>[];
+  }
+
+  /**
+   * Writes the formula cells of the rows just added. Google may place appended rows in an empty row
+   * of the table, so the row numbers are read back by id first instead of being guessed.
+   */
+  private async writeFormulas(ids: string[]) {
+    const wanted = new Set(ids);
+    const rows = (await this.load(true)).filter((l) => wanted.has(l.row.id));
+    const index = new Map(this.header.map((c, i) => [c, i]));
+    await this.driver!.update(
+      rows.map((l) => {
+        const values: (Cell | undefined)[] = this.header.map(() => undefined);
+        for (const [key, template] of this.formulas) {
+          const i = index.get(key);
+          if (i !== undefined) values[i] = { formula: template };
+        }
+        return { rowNum: l.rowNum, values };
+      }),
+    );
+    this.invalidate();
   }
 
   /* ------------------------------ update ------------------------------ */

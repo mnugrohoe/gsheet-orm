@@ -24,6 +24,14 @@ export interface FieldDef {
    * A computed column is never added by the library; when it is missing from the sheet it reads as null.
    */
   computed?: boolean;
+  /**
+   * A formula the library writes into this column for every row it adds. It implies `computed`
+   * (read only, never in create or update input) and the column is created like any other.
+   * Write it the way you would type it in this spreadsheet, with its locale's argument separator
+   * (`;` in many locales, `,` in en_US). `{column}` is that column's cell in the same row, and
+   * `{id}` the id column's. Example: `=XLOOKUP({category_id};Category[id];Category[name];"")`.
+   */
+  formula?: string;
 }
 
 export type Schema = Record<string, FieldType | FieldDef>;
@@ -41,7 +49,7 @@ type Base<T> = T extends "string"
         : unknown;
 
 export type ValueOf<F> = ([EnumOf<F>] extends [never] ? Base<TypeName<F>> : EnumOf<F>) |
-  (F extends { computed: true }
+  (F extends { computed: true } | { formula: string }
     ? null
     : F extends { required: true }
       ? never
@@ -49,9 +57,9 @@ export type ValueOf<F> = ([EnumOf<F>] extends [never] ? Base<TypeName<F>> : Enum
         ? never
         : null);
 
-/** Keys of fields the model writes (every field except `computed` ones). */
+/** Keys of fields the model writes (every field except `computed` and `formula` ones). */
 export type WritableKeys<S extends Schema> = {
-  [K in keyof S]: S[K] extends { computed: true } ? never : K;
+  [K in keyof S]: S[K] extends { computed: true } | { formula: string } ? never : K;
 }[keyof S];
 
 export type SystemFields = { id: string };

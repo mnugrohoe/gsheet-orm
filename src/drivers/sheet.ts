@@ -2,7 +2,7 @@ import { colLetter, quoteSheet } from "../a1.js";
 import type { SheetsApiLike } from "../client.js";
 import { GSheetError } from "../errors.js";
 import { ROW_BUFFER, addColumnsRequest, addRowsRequest, isGridError } from "./grow.js";
-import { cellRuns, type Cell, type ColumnSpec, type DateFormat, type Driver, type RawRow, type RowUpdate } from "./driver.js";
+import { isFormula, valueRanges, type Cell, type ColumnSpec, type DateFormat, type Driver, type RawRow, type RowUpdate } from "./driver.js";
 
 export interface SheetDriverConfig {
   tabName: string;
@@ -81,7 +81,13 @@ export class SheetDriver implements Driver {
 
   async append(rows: Cell[][]): Promise<void> {
     if (!rows.length) return;
-    const values = rows.map((r) => Array.from({ length: this.width }, (_, i) => r[i] ?? ""));
+    // formula cells are written afterwards with update(), once the row numbers are known
+    const values = rows.map((r) =>
+      Array.from({ length: this.width }, (_, i) => {
+        const c = r[i];
+        return c == null || isFormula(c) ? "" : c;
+      }),
+    );
     try {
       await this.api.appendValues(`${this.q}!A1`, values);
     } catch (err) {
@@ -94,13 +100,9 @@ export class SheetDriver implements Driver {
 
   async update(rows: RowUpdate[]): Promise<void> {
     if (!rows.length) return;
-    const data = rows.flatMap(({ rowNum, values }) =>
-      cellRuns(values.slice(0, this.width)).map(({ start, cells }) => ({
-        range: `${this.q}!${colLetter(start + 1)}${rowNum}:${colLetter(start + cells.length)}${rowNum}`,
-        values: [cells.map((c) => c ?? "")],
-      })),
-    );
-    await this.api.batchUpdateValues(data);
+    const { raw, formulas } = valueRanges(this.q, rows, this.width, 0, colLetter);
+    if (raw.length) await this.api.batchUpdateValues(raw);
+    if (formulas.length) await this.api.batchUpdateValues(formulas, "USER_ENTERED");
   }
 
   async remove(rowNums: number[]): Promise<void> {

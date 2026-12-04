@@ -1,6 +1,6 @@
 ---
 name: gsheet-orm
-description: Use @mnugrohoe/gsheet-orm to read and write Google Sheets as typed models. Covers GSheetDB setup, schemas and field options, computed (formula) columns, row ids and healing, partial updates, model options for existing spreadsheets, caching, errors, sharding, joins and tests with MemoryDriver. Load before adding or changing a model, a query or a write against Google Sheets.
+description: Use @mnugrohoe/gsheet-orm to read and write Google Sheets as typed models. Covers GSheetDB setup, schemas and field options, computed and formula columns, row ids and healing, partial updates, model options for existing spreadsheets, caching, errors, sharding, joins and tests with MemoryDriver. Load before adding or changing a model, a query or a write against Google Sheets.
 license: MIT
 metadata:
   author: mnugrohoe
@@ -41,6 +41,7 @@ const Transaction = db.model("transaction", {
 - Types: `string`, `number`, `boolean`, `date`, `json`. Empty cells read as `null`.
 - Options: `required`, `unique`, `default` (value or function), `enum` (string, use `as const`), `auto` (`"create"` or `"update"`, date only), `computed`.
 - `computed: true` for anything the sheet fills (formula, lookup). It is read only, typed `T | null`, never written, never added by `migrate`, and cannot be combined with `required`, `unique`, `default` or `auto`. Passing it to `create` or `update` throws `VALIDATION`.
+- `formula: '=XLOOKUP({category_id};category[id];category[name];"")'` makes the library write that formula into every row it adds (`{column}` = that column's cell in the same row, `{id}` = the id column). Same rules as `computed`, but the column is created like any other. Costs one extra read and write per create.
 - `id` is reserved. Every row has `id: string`.
 
 ## Model options for a spreadsheet you already have
@@ -77,7 +78,7 @@ await Transaction.deleteById(id);
 - Every update or delete reads first, so it costs at least two API calls. Mind the quota (about 60 reads per minute per user); use `cache` for read-heavy pages and `{ fresh: true }` when a read must skip it.
 - A Table is never emptied by `delete`: the last row is cleared and keeps its formulas. A 429 quota error is retried for about a minute.
 - No transactions or locks. Two writers can race; `unique` is checked against the last read only.
-- A Sheets Table may or may not fill a formula column for a row added through the API. Until it does, the new row's computed values read as `null`; do not treat that as an error.
+- A Sheets Table copies formulas only into rows added empty, so a `computed` column of an app row stays `null`. To get formulas in app rows, define them with `formula`.
 
 ## Errors
 
@@ -101,6 +102,7 @@ Use `MemoryDriver` so tests never touch Google. `header` and `rows` seed hand-ma
 
 - Declaring the `idColumn` header as a field too.
 - Leaving `create` and `migrate` on for a sheet people edit: the library may add tabs or columns.
-- Writing a formula column instead of marking it `computed`.
+- Writing a formula column instead of marking it `computed` or giving it a `formula`.
+- Writing `formula` with the wrong argument separator: use the spreadsheet locale's (`;` or `,`), else the cell shows `#ERROR!`.
 - Calling it from client components or exposing the service account key.
 - Expecting a hand edit in Sheets to show up before the cache TTL ends.

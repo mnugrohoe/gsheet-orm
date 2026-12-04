@@ -145,12 +145,12 @@ var SheetsApi = class {
       })
     );
   }
-  async batchUpdateValues(data) {
+  async batchUpdateValues(data, input = "RAW") {
     if (!data.length) return;
     await this.call(
       () => this.api.spreadsheets.values.batchUpdate({
         spreadsheetId: this.spreadsheetId,
-        requestBody: { valueInputOption: "RAW", data }
+        requestBody: { valueInputOption: input, data }
       })
     );
   }
@@ -253,6 +253,33 @@ var isGridError = (err) => /exceeds grid limits|out of (the )?grid|beyond (the )
 );
 
 // src/drivers/driver.ts
+var isFormula = (c) => typeof c === "object" && c !== null && typeof c.formula === "string";
+function renderFormula(template, rowNum, letterOf) {
+  return template.replace(/\{\{col:(\d+)\}\}/g, (_, i) => `${letterOf(Number(i))}${rowNum}`);
+}
+function valueRanges(q, rows, width, colOffset, colLetter2) {
+  const raw = [];
+  const formulas = [];
+  for (const { rowNum, values } of rows) {
+    const cells = values.slice(0, width);
+    for (const { start, cells: run } of cellRuns(cells.map((c) => isFormula(c) ? void 0 : c))) {
+      const from = colOffset + start + 1;
+      raw.push({
+        range: `${q}!${colLetter2(from)}${rowNum}:${colLetter2(from + run.length - 1)}${rowNum}`,
+        values: [run.map((c) => c ?? "")]
+      });
+    }
+    cells.forEach((c, i) => {
+      if (!isFormula(c)) return;
+      const cell = `${colLetter2(colOffset + i + 1)}${rowNum}`;
+      formulas.push({
+        range: `${q}!${cell}`,
+        values: [[renderFormula(c.formula, rowNum, (n) => colLetter2(colOffset + n + 1))]]
+      });
+    });
+  }
+  return { raw, formulas };
+}
 function cellRuns(values) {
   const runs = [];
   let current;
@@ -327,7 +354,12 @@ var SheetDriver = class {
   }
   async append(rows) {
     if (!rows.length) return;
-    const values = rows.map((r) => Array.from({ length: this.width }, (_, i) => r[i] ?? ""));
+    const values = rows.map(
+      (r) => Array.from({ length: this.width }, (_, i) => {
+        const c = r[i];
+        return c == null || isFormula(c) ? "" : c;
+      })
+    );
     try {
       await this.api.appendValues(`${this.q}!A1`, values);
     } catch (err) {
@@ -338,13 +370,9 @@ var SheetDriver = class {
   }
   async update(rows) {
     if (!rows.length) return;
-    const data = rows.flatMap(
-      ({ rowNum, values }) => cellRuns(values.slice(0, this.width)).map(({ start, cells }) => ({
-        range: `${this.q}!${colLetter(start + 1)}${rowNum}:${colLetter(start + cells.length)}${rowNum}`,
-        values: [cells.map((c) => c ?? "")]
-      }))
-    );
-    await this.api.batchUpdateValues(data);
+    const { raw, formulas } = valueRanges(this.q, rows, this.width, 0, colLetter);
+    if (raw.length) await this.api.batchUpdateValues(raw);
+    if (formulas.length) await this.api.batchUpdateValues(formulas, "USER_ENTERED");
   }
   async remove(rowNums) {
     if (!rowNums.length) return;
@@ -381,7 +409,7 @@ function columnProperty(c, index) {
     } : {}
   };
 }
-var cellData = (v) => v === null ? {} : typeof v === "number" ? { userEnteredValue: { numberValue: v } } : typeof v === "boolean" ? { userEnteredValue: { boolValue: v } } : { userEnteredValue: { stringValue: v } };
+var cellData = (v) => v === null || isFormula(v) ? {} : typeof v === "number" ? { userEnteredValue: { numberValue: v } } : typeof v === "boolean" ? { userEnteredValue: { boolValue: v } } : { userEnteredValue: { stringValue: v } };
 var TableDriver = class {
   constructor(api, cfg) {
     this.api = api;
@@ -578,7 +606,7 @@ var TableDriver = class {
       if (!(seed ?? []).some((v) => v !== "" && v != null && v !== false)) {
         const first = Array.from({ length: width }, (_, i) => rows[0][i] ?? void 0);
         await this.api.batchUpdateValues(
-          cellRuns(first.map((c) => c === null ? void 0 : c)).map(({ start, cells }) => {
+          cellRuns(first.map((c) => c === null || isFormula(c) ? void 0 : c)).map(({ start, cells }) => {
             const from = r.startColumnIndex + start + 1;
             return {
               range: `${q}!${colLetter(from)}${rowNum}:${colLetter(from + cells.length - 1)}${rowNum}`,
@@ -621,16 +649,9 @@ var TableDriver = class {
     const r = meta.range;
     const q = quoteSheet(meta.sheetTitle);
     const width = this.width(meta);
-    const data = rows.flatMap(
-      ({ rowNum, values }) => cellRuns(values.slice(0, width)).map(({ start, cells }) => {
-        const from = r.startColumnIndex + start + 1;
-        return {
-          range: `${q}!${colLetter(from)}${rowNum}:${colLetter(from + cells.length - 1)}${rowNum}`,
-          values: [cells.map((c) => c ?? "")]
-        };
-      })
-    );
-    await this.api.batchUpdateValues(data);
+    const { raw, formulas } = valueRanges(q, rows, width, r.startColumnIndex, colLetter);
+    if (raw.length) await this.api.batchUpdateValues(raw);
+    if (formulas.length) await this.api.batchUpdateValues(formulas, "USER_ENTERED");
   }
   async remove(rowNums) {
     if (!rowNums.length) return;
@@ -848,7 +869,13 @@ var Model = class {
           `[${name}] "${key}" is the idColumn, so it is the row's \`id\` property. Remove it from the schema.`
         );
       }
-      const f = typeof def === "string" ? { type: def } : def;
+      let f = typeof def === "string" ? { type: def } : def;
+      if (f.formula !== void 0) {
+        if (typeof f.formula !== "string" || !f.formula.trim().startsWith("=")) {
+          throw new GSheetError("SCHEMA", `[${name}] "${key}": formula must be a string that starts with "="`);
+        }
+        f = { ...f, computed: true };
+      }
       if (f.auto && f.type !== "date") {
         throw new GSheetError("SCHEMA", `[${name}] "${key}": auto needs a date field`);
       }
@@ -867,9 +894,11 @@ var Model = class {
     }
     this.autoFields = Object.keys(this.fields).filter((k) => this.fields[k].auto);
     this.computedFields = Object.keys(this.fields).filter((k) => this.fields[k].computed);
+    this.formulaFields = Object.keys(this.fields).filter((k) => this.fields[k].formula !== void 0);
     this.columns = [
       { name: this.idColumn, type: "string" },
-      ...Object.entries(this.fields).filter(([, f]) => !f.computed).map(([n, f]) => ({ name: n, type: f.type, enum: f.enum }))
+      // computed columns belong to the sheet; formula columns are written by the library, so they are created too
+      ...Object.entries(this.fields).filter(([, f]) => !f.computed || f.formula !== void 0).map(([n, f]) => ({ name: n, type: f.type, enum: f.enum }))
     ];
     this.types = new Map([
       [this.idColumn, "string"],
@@ -885,6 +914,9 @@ var Model = class {
   idColumn;
   autoFields;
   computedFields;
+  /** Fields with a `formula`, and their template once the header is known (`{{col:N}}` placeholders). */
+  formulaFields;
+  formulas = /* @__PURE__ */ new Map();
   /** Columns the model reads: the id column and every field. */
   managed;
   /** Columns the model writes: the id column and every field that is not computed. */
@@ -923,7 +955,22 @@ var Model = class {
       create: o.create ?? true
     });
     this.header = await driver.init(this.columns, { migrate: o.migrate ?? true });
+    this.formulas = new Map(this.formulaFields.map((k) => [k, this.compileFormula(k, this.fields[k].formula)]));
     this.driver = driver;
+  }
+  /**
+   * `{column}` -> `{{col:N}}` (N = header position). `{id}` is the id column. Braces that do not hold a
+   * name, such as the array literal `{1;2}`, are left alone; an unknown name is a SCHEMA error.
+   */
+  compileFormula(key, formula) {
+    return formula.replace(/\{([A-Za-z_][\w ]*)\}/g, (_whole, name) => {
+      const col = name === "id" ? this.idColumn : name;
+      const i = this.header.indexOf(col);
+      if (i < 0) {
+        throw new GSheetError("SCHEMA", `[${this.name}] "${key}": formula refers to {${name}}, which is not a column`);
+      }
+      return `{{col:${i}}}`;
+    });
   }
   /* ------------------------------ mapping ------------------------------ */
   /** Property name of a column: the id column is exposed as `id`. */
@@ -1112,7 +1159,28 @@ var Model = class {
     this.assertUnique(records, await this.load(true), true);
     await this.driver.append(records.map((r) => this.toCells(r)));
     this.invalidate();
+    if (this.formulas.size) await this.writeFormulas(records.map((r) => r.id));
     return records;
+  }
+  /**
+   * Writes the formula cells of the rows just added. Google may place appended rows in an empty row
+   * of the table, so the row numbers are read back by id first instead of being guessed.
+   */
+  async writeFormulas(ids) {
+    const wanted = new Set(ids);
+    const rows = (await this.load(true)).filter((l) => wanted.has(l.row.id));
+    const index = new Map(this.header.map((c, i) => [c, i]));
+    await this.driver.update(
+      rows.map((l) => {
+        const values = this.header.map(() => void 0);
+        for (const [key, template] of this.formulas) {
+          const i = index.get(key);
+          if (i !== void 0) values[i] = { formula: template };
+        }
+        return { rowNum: l.rowNum, values };
+      })
+    );
+    this.invalidate();
   }
   /* ------------------------------ update ------------------------------ */
   async update(where, data) {
@@ -1219,13 +1287,13 @@ var ShardedModel = class {
     this.fieldType = type;
     this.limit = concurrency ?? 4;
     this.autoUpdate = Object.entries(schema).filter(([, d]) => typeof d !== "string" && d.auto === "update").map(([k]) => k);
-    this.computed = Object.entries(schema).filter(([, d]) => typeof d !== "string" && d.computed).map(([k]) => k);
+    this.computed = Object.entries(schema).filter(([, d]) => typeof d !== "string" && (d.computed || d.formula !== void 0)).map(([k]) => k);
     this.fill = {
       auto: typeof def !== "string" && Boolean(def?.auto),
       default: typeof def === "string" ? void 0 : def?.default
     };
     const computedPartition = schema[partitionBy];
-    if (typeof computedPartition !== "string" && computedPartition?.computed) {
+    if (typeof computedPartition !== "string" && (computedPartition?.computed || computedPartition?.formula !== void 0)) {
       throw new GSheetError("SCHEMA", `[${name}] partitionBy "${partitionBy}" cannot be a computed field`);
     }
     const bound = (v, what) => {
@@ -1655,7 +1723,9 @@ export {
   SheetsApi,
   TableDriver,
   cellRuns,
+  isFormula,
   join,
+  renderFormula,
   resolveDriver
 };
 //# sourceMappingURL=index.js.map
