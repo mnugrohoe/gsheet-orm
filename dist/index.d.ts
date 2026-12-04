@@ -155,6 +155,10 @@ declare class Model<S extends Schema = Schema> {
     private normalize;
     private requireValue;
     private assertKnown;
+    /**
+     * `inserting`: every record is a new row, so any existing row (or an earlier record of the batch)
+     * with the same value is a conflict, even with the same id. Otherwise a record may keep its own value.
+     */
     private assertUnique;
     findMany(opts?: FindOptions<Row<S>>): Promise<Row<S>[]>;
     findFirst(where?: Where<Row<S>>): Promise<Row<S> | null>;
@@ -248,6 +252,8 @@ declare class ShardedModel<S extends Schema = Schema> {
     private readonly limit;
     private readonly autoUpdate;
     private readonly computed;
+    /** How the partition field is filled on create when the input leaves it out. */
+    private readonly fill;
     constructor(name: string, schema: S, opts: ShardedOptions, getApi: (spreadsheetId: string) => SheetsApiLike);
     private key;
     private shardFor;

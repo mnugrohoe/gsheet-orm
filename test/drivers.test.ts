@@ -453,3 +453,57 @@ describe("adding a column to an existing Table", () => {
     expect(a.of("updateValues")).toHaveLength(0);
   });
 });
+
+describe("TableDriver seed row and date columns (audit 2026-12)", () => {
+  // one body row (row 4, B:D), as a Table the library creates or one with only a formula row
+  const seeded = (seed: unknown[]) => {
+    const a = new FakeApi([{ sheetId: 7, title: "Items Tab", tables: [tableMeta({ range: { sheetId: 7, startRowIndex: 2, endRowIndex: 4, startColumnIndex: 1, endColumnIndex: 4 } })] }]);
+    a.values["'Items Tab'!B3:D3"] = [["id", "name", "stock"]];
+    a.values["'Items Tab'!B4:D4"] = [seed];
+    return a;
+  };
+
+  it("fills an empty seed row first, then appends the rest", async () => {
+    const a = seeded(["", "", ""]);
+    const d = new TableDriver(a, { tableName: "items", tabName: "Items Tab", existing: true });
+    await d.init(cols, { migrate: false });
+    await d.append([["x", "first", 1], ["y", "second", 2]]);
+    expect(a.of("batchUpdateValues")[0]!.args[0]).toEqual([{ range: "'Items Tab'!B4:D4", values: [["x", "first", 1]] }]);
+    const [req] = a.of("batchUpdate").at(-1)!.args[0] as any[];
+    expect(req.appendCells.rows).toHaveLength(1);
+  });
+
+  it("leaves cells without a value alone, so a blank-looking formula survives", async () => {
+    const a = seeded(["", "", ""]);
+    const d = new TableDriver(a, { tableName: "items", tabName: "Items Tab", existing: true });
+    await d.init(cols, { migrate: false });
+    await d.append([["x", null, 5]]);
+    expect(a.of("batchUpdateValues")[0]!.args[0]).toEqual([
+      { range: "'Items Tab'!B4:B4", values: [["x"]] },
+      { range: "'Items Tab'!D4:D4", values: [[5]] },
+    ]);
+    expect(a.of("batchUpdate")).toHaveLength(0);
+  });
+
+  it("appends below a seed row that holds data", async () => {
+    const a = seeded(["r1", "kept", 1]);
+    const d = new TableDriver(a, { tableName: "items", tabName: "Items Tab", existing: true });
+    await d.init(cols, { migrate: false });
+    await d.append([["x", "new", 2]]);
+    expect(a.of("batchUpdateValues")).toHaveLength(0);
+    expect((a.of("batchUpdate").at(-1)!.args[0] as any[])[0].appendCells).toBeDefined();
+  });
+
+  it("creates date columns without a column type and with a DATE_TIME cell format", async () => {
+    const a = new FakeApi();
+    const d = new TableDriver(a, { tableName: "items", tabName: "items", existing: false });
+    await d.init([...cols, { name: "when", type: "date" }], { migrate: false }).catch(() => {});
+    const reqs = a.of("batchUpdate").flatMap((c) => c.args[0] as any[]);
+    const table = reqs.find((r) => r.addTable).addTable.table;
+    expect(table.columnProperties[3]).toEqual({ columnIndex: 3, columnName: "when" });
+    expect(reqs.find((r) => r.repeatCell).repeatCell).toMatchObject({
+      range: { startRowIndex: 1, startColumnIndex: 3, endColumnIndex: 4 },
+      cell: { userEnteredFormat: { numberFormat: { type: "DATE_TIME" } } },
+    });
+  });
+});

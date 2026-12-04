@@ -79,9 +79,9 @@ If `source` is `"table"` and the tab already holds data but has no table, it thr
 |              | Table                                                                                 | Plain tab                     |
 | ------------ | ------------------------------------------------------------------------------------- | ----------------------------- |
 | Header       | table header row, anywhere on the tab                                                 | row 1                         |
-| Column types | `TEXT`, `DOUBLE`, `BOOLEAN`, `DATE_TIME`, `DROPDOWN` (for `enum`) are set on creation | none                          |
+| Column types | `TEXT`, `DOUBLE`, `BOOLEAN`, `DROPDOWN` (for `enum`) are set on creation; date columns get a locale date-time format instead of a type | none |
 | Dates        | real date values                                                                      | ISO strings                   |
-| Insert       | `appendCells` with `sheetId` + `tableId` (table expands, footer-aware)                | `values.append`               |
+| Insert       | `appendCells` with `sheetId` + `tableId` (table expands, footer-aware). When the table has one empty body row, the first new row fills it | `values.append`               |
 | Delete       | `deleteRange`, shifts rows inside the table columns only                              | `deleteDimension` (whole row) |
 
 Dates are written and read as UTC.

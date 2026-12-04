@@ -100,6 +100,8 @@ export class ShardedModel<S extends Schema = Schema> {
   private readonly limit: number;
   private readonly autoUpdate: string[];
   private readonly computed: string[];
+  /** How the partition field is filled on create when the input leaves it out. */
+  private readonly fill: { auto: boolean; default: unknown };
 
   constructor(
     readonly name: string,
@@ -124,6 +126,10 @@ export class ShardedModel<S extends Schema = Schema> {
     this.computed = Object.entries(schema)
       .filter(([, d]) => typeof d !== "string" && d.computed)
       .map(([k]) => k);
+    this.fill = {
+      auto: typeof def !== "string" && Boolean(def?.auto),
+      default: typeof def === "string" ? undefined : def?.default,
+    };
     const computedPartition = schema[partitionBy];
     if (typeof computedPartition !== "string" && computedPartition?.computed) {
       throw new GSheetError("SCHEMA", `[${name}] partitionBy "${partitionBy}" cannot be a computed field`);
@@ -406,7 +412,15 @@ export class ShardedModel<S extends Schema = Schema> {
 
   private async insertRouted(items: CreateInput<S>[]): Promise<Row<S>[]> {
     const groups = new Map<Shard<S>, { index: number; item: CreateInput<S> }[]>();
-    items.forEach((item, index) => {
+    const now = new Date();
+    items.forEach((input, index) => {
+      // an auto or default partition value is set here, so the row lands where its value belongs
+      let item = input;
+      if ((input as Rec)[this.field] === undefined) {
+        const d = this.fill.default;
+        const v = this.fill.auto ? now : typeof d === "function" ? (d as () => unknown)() : d;
+        if (v !== undefined) item = { ...(input as Rec), [this.field]: v } as CreateInput<S>;
+      }
       const shard = this.shardFor((item as Rec)[this.field]);
       const list = groups.get(shard);
       list ? list.push({ index, item }) : groups.set(shard, [{ index, item }]);

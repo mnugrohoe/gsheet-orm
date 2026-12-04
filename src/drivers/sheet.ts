@@ -50,7 +50,9 @@ export class SheetDriver implements Driver {
     this.sheetId = tab.sheetId;
 
     const first = await this.api.getValues(`${this.q}!1:1`);
-    const existing = (first[0] ?? []).map((c) => String(c ?? "")).filter(Boolean);
+    // keep blank header cells: they hold a column position, and dropping them shifts every column after
+    const existing = (first[0] ?? []).map((c) => String(c ?? ""));
+    while (existing.length && !existing[existing.length - 1]) existing.pop();
     const missing = columns.filter((c) => !existing.includes(c.name));
 
     if (missing.length && !migrate && existing.length) {

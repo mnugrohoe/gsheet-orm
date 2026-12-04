@@ -84,7 +84,7 @@ Every error is a `GSheetError` with `code`: `CONFIG`, `SCHEMA`, `VALIDATION`, `U
 
 ## Sharding and joins
 
-- Give `GSheetDB` a `shards` list (spreadsheet per year or id range) and a model `partitionBy: "date"`, and its rows are split across spreadsheets. `partitionBy` cannot be a computed field. `findPage`, `pages` and `findLatest` read newest first without loading every shard.
+- Give `GSheetDB` a `shards` list (spreadsheet per year or id range) and a model `partitionBy: "date"`, and its rows are split across spreadsheets. `partitionBy` cannot be a computed field. When `create` leaves it out, its `auto` or `default` value picks the spreadsheet. `findPage`, `pages` and `findLatest` read newest first without loading every shard.
 - `Orders.join(Customer, { on: ["customerId", "id"], as: "customer" })` joins in memory, across spreadsheets too.
 
 ## Tests

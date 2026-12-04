@@ -262,20 +262,25 @@ export class Model<S extends Schema = Schema> {
     }
   }
 
-  private assertUnique(records: Rec[], existing: Loaded<S>[], only?: string[]) {
+  /**
+   * `inserting`: every record is a new row, so any existing row (or an earlier record of the batch)
+   * with the same value is a conflict, even with the same id. Otherwise a record may keep its own value.
+   */
+  private assertUnique(records: Rec[], existing: Loaded<S>[], inserting: boolean, only?: string[]) {
     const keys = only ?? ["id", ...Object.keys(this.fields).filter((k) => this.fields[k]!.unique)];
     for (const key of keys) {
       const owners = new Map<unknown, unknown>(
-        existing.map((e) => [norm((e.row as Rec)[key]), e.row.id]),
+        existing.map((e) => [norm((e.row as Rec)[key]), inserting ? e : e.row.id]),
       );
       for (const rec of records) {
         const v = norm(rec[key]);
         if (v == null) continue;
         const owner = owners.get(v);
-        if (owner !== undefined && owner !== rec.id) {
+        const self = inserting ? rec : rec.id;
+        if (owner !== undefined && owner !== self) {
           throw new GSheetError("UNIQUE", `[${this.name}] "${key}" must be unique (duplicate: ${String(v)})`);
         }
-        owners.set(v, rec.id);
+        owners.set(v, self);
       }
     }
   }
@@ -346,7 +351,7 @@ export class Model<S extends Schema = Schema> {
       return rec;
     });
 
-    this.assertUnique(records, await this.load(true));
+    this.assertUnique(records, await this.load(true), true);
     await this.driver!.append(records.map((r) => this.toCells(r)));
     this.invalidate();
     return records as unknown as Row<S>[];
@@ -385,7 +390,7 @@ export class Model<S extends Schema = Schema> {
     });
 
     const touchedUnique = Object.keys(clean).filter((k) => this.fields[k]!.unique);
-    if (touchedUnique.length) this.assertUnique(next.map((n) => n.rec), all, touchedUnique);
+    if (touchedUnique.length) this.assertUnique(next.map((n) => n.rec), all, false, touchedUnique);
 
     // partial write: only the changed fields and the "update" timestamps
     await this.driver!.update(next.map((n) => ({ rowNum: n.rowNum, values: this.toPatch(n.rec, keys) })));

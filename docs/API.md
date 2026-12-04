@@ -134,10 +134,12 @@ const schema = {
 | `"string"`  | `string`         | text                  | `TEXT` (or `DROPDOWN` with `enum`) |
 | `"number"`  | `number`         | number                | `DOUBLE`          |
 | `"boolean"` | `boolean`        | `TRUE` / `FALSE`      | `BOOLEAN`         |
-| `"date"`    | `Date`           | ISO string (UTC)      | `DATE_TIME` (real date, UTC) |
+| `"date"`    | `Date`           | ISO string (UTC)      | no column type, a `DATE_TIME` cell format (real date, UTC). A `DATE` or `DATE_TIME` column type always shows US month/day order, so it is not used |
 | `"json"`    | `unknown`        | JSON text             | `TEXT`            |
 
 Empty cells read as `null`. Table column types are only set when the library creates the table. Existing tables are not changed.
+
+A new Table has one empty body row (Google cannot add rows to a Table without one). The first row inserted fills it, and only the cells that get a value are written, so a formula row that still shows blank keeps its formulas.
 
 ### Field options
 
@@ -373,7 +375,7 @@ await Item.create({ sku: "A-002", name: "Belt", meta: { supplier: "PT X", tags: 
 await Item.create({ id: "my-own-id", sku: "A-003", name: "Hose" });
 ```
 
-Throws `VALIDATION` (missing required, wrong type, value not in `enum`, unknown field) or `UNIQUE`.
+Throws `VALIDATION` (missing required, wrong type, value not in `enum`, unknown field) or `UNIQUE`, also when a given `id` already exists or appears twice in one `createMany`.
 
 ### `createMany(items)`
 
@@ -512,7 +514,7 @@ On the model, `partitionBy` turns sharding on. The model accepts every [model op
 
 | Option        | Description                                                                                         |
 | ------------- | --------------------------------------------------------------------------------------------------- |
-| `partitionBy` | Field the rows are split by. Must be a `"date"` or `"number"` field. Make it `required`.            |
+| `partitionBy` | Field the rows are split by. Must be a `"date"` or `"number"` field. Make it `required`, or give it `auto` or `default`: when `create` leaves it out, that value picks the spreadsheet.            |
 | `shards`      | Optional. Replaces the `GSheetDB` shards for this model only.                                       |
 | `concurrency` | Optional. Max spreadsheets queried at the same time. Default: the `GSheetDB` value, else `4`.       |
 

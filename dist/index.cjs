@@ -315,7 +315,8 @@ var SheetDriver = class {
     }
     this.sheetId = tab.sheetId;
     const first = await this.api.getValues(`${this.q}!1:1`);
-    const existing = (first[0] ?? []).map((c) => String(c ?? "")).filter(Boolean);
+    const existing = (first[0] ?? []).map((c) => String(c ?? ""));
+    while (existing.length && !existing[existing.length - 1]) existing.pop();
     const missing = columns.filter((c) => !existing.includes(c.name));
     if (missing.length && !migrate && existing.length) {
       throw new GSheetError(
@@ -374,14 +375,15 @@ var COLUMN_TYPE = {
   string: "TEXT",
   number: "DOUBLE",
   boolean: "BOOLEAN",
-  date: "DATE_TIME",
+  date: void 0,
   json: "TEXT"
 };
 function columnProperty(c, index) {
+  const type = c.enum ? "DROPDOWN" : COLUMN_TYPE[c.type];
   return {
     columnIndex: index,
     columnName: c.name,
-    columnType: c.enum ? "DROPDOWN" : COLUMN_TYPE[c.type],
+    ...type ? { columnType: type } : {},
     ...c.enum ? {
       dataValidationRule: {
         condition: {
@@ -472,7 +474,19 @@ var TableDriver = class {
             columnProperties: columns.map(columnProperty)
           }
         }
-      }
+      },
+      // date columns: a locale-aware date and time format on every row below the header
+      ...columns.flatMap(
+        (c, i) => c.type === "date" ? [
+          {
+            repeatCell: {
+              range: { sheetId, startRowIndex: 1, startColumnIndex: i, endColumnIndex: i + 1 },
+              cell: { userEnteredFormat: { numberFormat: { type: "DATE_TIME" } } },
+              fields: "userEnteredFormat.numberFormat"
+            }
+          }
+        ] : []
+      )
     ]);
   }
   async fetchMeta() {
@@ -557,6 +571,28 @@ var TableDriver = class {
     const meta = this.meta ?? await this.fetchMeta();
     const width = this.width(meta);
     const sheetId = meta.range.sheetId;
+    const r = meta.range;
+    const bodyRows = r.endRowIndex - r.startRowIndex - 1 - (meta.hasFooter ? 1 : 0);
+    if (bodyRows === 1) {
+      const rowNum = r.startRowIndex + 2;
+      const q = quoteSheet(meta.sheetTitle);
+      const range = `${q}!${colLetter(r.startColumnIndex + 1)}${rowNum}:${colLetter(r.endColumnIndex)}${rowNum}`;
+      const [seed] = await this.api.getValues(range);
+      if (!(seed ?? []).some((v) => v !== "" && v != null && v !== false)) {
+        const first = Array.from({ length: width }, (_, i) => rows[0][i] ?? void 0);
+        await this.api.batchUpdateValues(
+          cellRuns(first.map((c) => c === null ? void 0 : c)).map(({ start, cells }) => {
+            const from = r.startColumnIndex + start + 1;
+            return {
+              range: `${q}!${colLetter(from)}${rowNum}:${colLetter(from + cells.length - 1)}${rowNum}`,
+              values: [cells]
+            };
+          })
+        );
+        rows = rows.slice(1);
+        if (!rows.length) return;
+      }
+    }
     const needRows = meta.range.endRowIndex + rows.length;
     if (meta.gridRows !== void 0 && needRows > meta.gridRows) {
       await this.api.batchUpdate([addRowsRequest(sheetId, needRows - meta.gridRows + ROW_BUFFER)]);
@@ -567,8 +603,8 @@ var TableDriver = class {
           // Google drops the values when only tableId is given: sheetId is required too.
           sheetId,
           tableId: meta.tableId,
-          rows: rows.map((r) => ({
-            values: Array.from({ length: width }, (_, i) => cellData(r[i] ?? null))
+          rows: rows.map((r2) => ({
+            values: Array.from({ length: width }, (_, i) => cellData(r2[i] ?? null))
           })),
           fields: "userEnteredValue"
         }
@@ -974,20 +1010,25 @@ var Model = class {
       }
     }
   }
-  assertUnique(records, existing, only) {
+  /**
+   * `inserting`: every record is a new row, so any existing row (or an earlier record of the batch)
+   * with the same value is a conflict, even with the same id. Otherwise a record may keep its own value.
+   */
+  assertUnique(records, existing, inserting, only) {
     const keys = only ?? ["id", ...Object.keys(this.fields).filter((k) => this.fields[k].unique)];
     for (const key of keys) {
       const owners = new Map(
-        existing.map((e) => [norm(e.row[key]), e.row.id])
+        existing.map((e) => [norm(e.row[key]), inserting ? e : e.row.id])
       );
       for (const rec of records) {
         const v = norm(rec[key]);
         if (v == null) continue;
         const owner = owners.get(v);
-        if (owner !== void 0 && owner !== rec.id) {
+        const self = inserting ? rec : rec.id;
+        if (owner !== void 0 && owner !== self) {
           throw new GSheetError("UNIQUE", `[${this.name}] "${key}" must be unique (duplicate: ${String(v)})`);
         }
-        owners.set(v, rec.id);
+        owners.set(v, self);
       }
     }
   }
@@ -1046,7 +1087,7 @@ var Model = class {
       rec.id = input.id ?? this.newId();
       return rec;
     });
-    this.assertUnique(records, await this.load(true));
+    this.assertUnique(records, await this.load(true), true);
     await this.driver.append(records.map((r) => this.toCells(r)));
     this.invalidate();
     return records;
@@ -1079,7 +1120,7 @@ var Model = class {
       return { rowNum: t.rowNum, rec };
     });
     const touchedUnique = Object.keys(clean).filter((k) => this.fields[k].unique);
-    if (touchedUnique.length) this.assertUnique(next.map((n) => n.rec), all, touchedUnique);
+    if (touchedUnique.length) this.assertUnique(next.map((n) => n.rec), all, false, touchedUnique);
     await this.driver.update(next.map((n) => ({ rowNum: n.rowNum, values: this.toPatch(n.rec, keys) })));
     this.invalidate();
     return next.map((n) => n.rec);
@@ -1157,6 +1198,10 @@ var ShardedModel = class {
     this.limit = concurrency ?? 4;
     this.autoUpdate = Object.entries(schema).filter(([, d]) => typeof d !== "string" && d.auto === "update").map(([k]) => k);
     this.computed = Object.entries(schema).filter(([, d]) => typeof d !== "string" && d.computed).map(([k]) => k);
+    this.fill = {
+      auto: typeof def !== "string" && Boolean(def?.auto),
+      default: typeof def === "string" ? void 0 : def?.default
+    };
     const computedPartition = schema[partitionBy];
     if (typeof computedPartition !== "string" && computedPartition?.computed) {
       throw new GSheetError("SCHEMA", `[${name}] partitionBy "${partitionBy}" cannot be a computed field`);
@@ -1203,6 +1248,8 @@ var ShardedModel = class {
   limit;
   autoUpdate;
   computed;
+  /** How the partition field is filled on create when the input leaves it out. */
+  fill;
   /* ------------------------------ routing ------------------------------ */
   key(v) {
     return toKey(v, this.fieldType);
@@ -1408,7 +1455,14 @@ var ShardedModel = class {
   }
   async insertRouted(items) {
     const groups = /* @__PURE__ */ new Map();
-    items.forEach((item, index) => {
+    const now = /* @__PURE__ */ new Date();
+    items.forEach((input, index) => {
+      let item = input;
+      if (input[this.field] === void 0) {
+        const d = this.fill.default;
+        const v = this.fill.auto ? now : typeof d === "function" ? d() : d;
+        if (v !== void 0) item = { ...input, [this.field]: v };
+      }
       const shard = this.shardFor(item[this.field]);
       const list = groups.get(shard);
       list ? list.push({ index, item }) : groups.set(shard, [{ index, item }]);

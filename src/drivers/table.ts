@@ -4,19 +4,22 @@ import { GSheetError } from "../errors.js";
 import { ROW_BUFFER, addColumnsRequest, addRowsRequest, isGridError } from "./grow.js";
 import { cellRuns, type Cell, type ColumnSpec, type DateFormat, type Driver, type RawRow, type RowUpdate } from "./driver.js";
 
+// Dates get no column type: a DATE or DATE_TIME column always shows US month/day order, whatever
+// the spreadsheet locale. They get a DATE_TIME cell format instead (see createTable), which follows the locale.
 const COLUMN_TYPE = {
   string: "TEXT",
   number: "DOUBLE",
   boolean: "BOOLEAN",
-  date: "DATE_TIME",
+  date: undefined,
   json: "TEXT",
 } as const;
 
 export function columnProperty(c: ColumnSpec, index: number) {
+  const type = c.enum ? "DROPDOWN" : COLUMN_TYPE[c.type];
   return {
     columnIndex: index,
     columnName: c.name,
-    columnType: c.enum ? "DROPDOWN" : COLUMN_TYPE[c.type],
+    ...(type ? { columnType: type } : {}),
     ...(c.enum
       ? {
           dataValidationRule: {
@@ -133,6 +136,20 @@ export class TableDriver implements Driver {
           },
         },
       },
+      // date columns: a locale-aware date and time format on every row below the header
+      ...columns.flatMap((c, i) =>
+        c.type === "date"
+          ? [
+              {
+                repeatCell: {
+                  range: { sheetId, startRowIndex: 1, startColumnIndex: i, endColumnIndex: i + 1 },
+                  cell: { userEnteredFormat: { numberFormat: { type: "DATE_TIME" } } },
+                  fields: "userEnteredFormat.numberFormat",
+                },
+              },
+            ]
+          : [],
+      ),
     ]);
   }
 
@@ -227,6 +244,32 @@ export class TableDriver implements Driver {
     const meta = this.meta ?? (await this.fetchMeta());
     const width = this.width(meta);
     const sheetId = meta.range.sheetId;
+
+    // A new Table keeps one empty row (Google cannot append to a Table without body rows), and
+    // appendCells always adds below it. Fill that row first, so the table has no blank row.
+    // Only cells with a value are written: a formula that shows blank in that row stays.
+    const r = meta.range;
+    const bodyRows = r.endRowIndex - r.startRowIndex - 1 - (meta.hasFooter ? 1 : 0);
+    if (bodyRows === 1) {
+      const rowNum = r.startRowIndex + 2;
+      const q = quoteSheet(meta.sheetTitle);
+      const range = `${q}!${colLetter(r.startColumnIndex + 1)}${rowNum}:${colLetter(r.endColumnIndex)}${rowNum}`;
+      const [seed] = await this.api.getValues(range);
+      if (!(seed ?? []).some((v) => v !== "" && v != null && v !== false)) {
+        const first = Array.from({ length: width }, (_, i) => rows[0]![i] ?? undefined);
+        await this.api.batchUpdateValues(
+          cellRuns(first.map((c) => (c === null ? undefined : c))).map(({ start, cells }) => {
+            const from = r.startColumnIndex + start + 1;
+            return {
+              range: `${q}!${colLetter(from)}${rowNum}:${colLetter(from + cells.length - 1)}${rowNum}`,
+              values: [cells],
+            };
+          }),
+        );
+        rows = rows.slice(1);
+        if (!rows.length) return;
+      }
+    }
 
     // the table grows downwards: make sure the sheet has the rows for it
     const needRows = meta.range.endRowIndex + rows.length;
