@@ -1,6 +1,6 @@
 {
   "name": "@mnugrohoe/gsheet-orm",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "description": "Typed ORM for Google Sheets. Tables first, plain tabs as fallback, shard one model over many spreadsheets, join across them.",
   "keywords": [
     "google-sheets",
@@ -16,6 +16,11 @@
     "tanstack-intent"
   ],
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mnugrohoe/gsheet-orm.git"
+  },
+  "homepage": "https://github.com/mnugrohoe/gsheet-orm#readme",
   "type": "module",
   "sideEffects": false,
   "main": "./dist/index.cjs",
