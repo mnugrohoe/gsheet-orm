@@ -1,6 +1,6 @@
 import { sheets_v4 } from '@googleapis/sheets';
-import { W as Where, O as OrderBy, S as Schema, M as ModelOptions, F as FindOptions, R as Row, C as CreateInput, U as UpdateInput, D as Driver, a as DateFormat, b as ColumnSpec, c as RawRow, d as Cell } from './types-BfjImFSN.cjs';
-export { e as FieldDef, f as FieldType, I as InferRow, g as Operator, h as SystemFields } from './types-BfjImFSN.cjs';
+import { W as Where, O as OrderBy, S as Schema, M as ModelOptions, F as FindOptions, R as Row, C as CreateInput, U as UpdateInput, D as Driver, a as DateFormat, b as ColumnSpec, c as RawRow, d as Cell, e as RowUpdate } from './types-BPyFbZCg.cjs';
+export { f as FieldDef, g as FieldType, I as InferRow, h as Operator, i as SystemFields, j as WritableKeys, k as cellRuns } from './types-BPyFbZCg.cjs';
 
 interface ClientOptions {
     /** Default spreadsheet. Optional when every model passes its own (or uses shards). */
@@ -119,13 +119,21 @@ declare class Model<S extends Schema = Schema> {
     private readonly fields;
     private readonly idColumn;
     private readonly autoFields;
+    private readonly computedFields;
+    /** Columns the model reads: the id column and every field. */
     private readonly managed;
+    /** Columns the model writes: the id column and every field that is not computed. */
+    private readonly writable;
+    private readonly types;
+    /** Columns the model may create or add to the sheet (computed ones are owned by the sheet). */
     private readonly columns;
     private driver?;
     private header;
     private ready?;
     private cache?;
     constructor(name: string, schema: S, opts: ModelOptions, getApi: () => SheetsApiLike);
+    /** A new row id, from `generateId` when given. */
+    private newId;
     /** "table" or "sheet" once connected (after the first call or sync()). */
     get source(): "table" | "sheet" | undefined;
     /** Connects, creates the tab/table if allowed and adds missing columns. Runs automatically. */
@@ -135,7 +143,13 @@ declare class Model<S extends Schema = Schema> {
     private prop;
     private typeOf;
     private toRow;
+    /** A whole new row. Columns the model does not write are left empty. */
     private toCells;
+    /**
+     * Only the cells of `keys` (property names). Every other cell is `undefined`, which the drivers
+     * leave untouched, so formulas and columns the model does not own are never overwritten.
+     */
+    private toPatch;
     private load;
     private invalidate;
     private normalize;
@@ -233,6 +247,7 @@ declare class ShardedModel<S extends Schema = Schema> {
     private readonly fieldType;
     private readonly limit;
     private readonly autoUpdate;
+    private readonly computed;
     constructor(name: string, schema: S, opts: ShardedOptions, getApi: (spreadsheetId: string) => SheetsApiLike);
     private key;
     private shardFor;
@@ -394,10 +409,7 @@ declare class TableDriver implements Driver {
     read(): Promise<RawRow[]>;
     private width;
     append(rows: Cell[][]): Promise<void>;
-    update(rows: {
-        rowNum: number;
-        values: Cell[];
-    }[]): Promise<void>;
+    update(rows: RowUpdate[]): Promise<void>;
     remove(rowNums: number[]): Promise<void>;
 }
 
@@ -422,11 +434,8 @@ declare class SheetDriver implements Driver {
     }): Promise<string[]>;
     read(): Promise<RawRow[]>;
     append(rows: Cell[][]): Promise<void>;
-    update(rows: {
-        rowNum: number;
-        values: Cell[];
-    }[]): Promise<void>;
+    update(rows: RowUpdate[]): Promise<void>;
     remove(rowNums: number[]): Promise<void>;
 }
 
-export { Cell, type ClientOptions, ColumnSpec, CreateInput, DateFormat, Driver, type ErrorCode, FindOptions, type FindPageOptions, GSheetDB, type GSheetDBOptions, GSheetError, type JoinOptions, type JoinType, type Joined, Model, ModelOptions, OrderBy, type Page, type PartitionedModelOptions, type Queryable, RawRow, Row, Schema, type ShardDef, ShardedModel, type ShardedOptions, SheetDriver, type SheetMeta, SheetsApi, type SheetsApiLike, TableDriver, type TableMeta, UpdateInput, Where, join, resolveDriver };
+export { Cell, type ClientOptions, ColumnSpec, CreateInput, DateFormat, Driver, type ErrorCode, FindOptions, type FindPageOptions, GSheetDB, type GSheetDBOptions, GSheetError, type JoinOptions, type JoinType, type Joined, Model, ModelOptions, OrderBy, type Page, type PartitionedModelOptions, type Queryable, RawRow, Row, RowUpdate, Schema, type ShardDef, ShardedModel, type ShardedOptions, SheetDriver, type SheetMeta, SheetsApi, type SheetsApiLike, TableDriver, type TableMeta, UpdateInput, Where, join, resolveDriver };

@@ -27,6 +27,7 @@ __export(src_exports, {
   SheetDriver: () => SheetDriver,
   SheetsApi: () => SheetsApi,
   TableDriver: () => TableDriver,
+  cellRuns: () => cellRuns,
   join: () => join,
   resolveDriver: () => resolveDriver
 });
@@ -264,6 +265,21 @@ var isGridError = (err) => /exceeds grid limits|out of (the )?grid|beyond (the )
   err instanceof Error ? err.message : String(err)
 );
 
+// src/drivers/driver.ts
+function cellRuns(values) {
+  const runs = [];
+  let current;
+  values.forEach((v, i) => {
+    if (v === void 0) {
+      current = void 0;
+      return;
+    }
+    if (!current) runs.push(current = { start: i, cells: [] });
+    current.cells.push(v);
+  });
+  return runs;
+}
+
 // src/drivers/sheet.ts
 var SheetDriver = class {
   constructor(api, cfg) {
@@ -334,13 +350,13 @@ var SheetDriver = class {
   }
   async update(rows) {
     if (!rows.length) return;
-    const last = colLetter(this.width);
-    await this.api.batchUpdateValues(
-      rows.map(({ rowNum, values }) => ({
-        range: `${this.q}!A${rowNum}:${last}${rowNum}`,
-        values: [Array.from({ length: this.width }, (_, i) => values[i] ?? "")]
+    const data = rows.flatMap(
+      ({ rowNum, values }) => cellRuns(values.slice(0, this.width)).map(({ start, cells }) => ({
+        range: `${this.q}!${colLetter(start + 1)}${rowNum}:${colLetter(start + cells.length)}${rowNum}`,
+        values: [cells.map((c) => c ?? "")]
       }))
     );
+    await this.api.batchUpdateValues(data);
   }
   async remove(rowNums) {
     if (!rowNums.length) return;
@@ -570,12 +586,16 @@ var TableDriver = class {
     const r = meta.range;
     const q = quoteSheet(meta.sheetTitle);
     const width = this.width(meta);
-    await this.api.batchUpdateValues(
-      rows.map(({ rowNum, values }) => ({
-        range: `${q}!${colLetter(r.startColumnIndex + 1)}${rowNum}:${colLetter(r.endColumnIndex)}${rowNum}`,
-        values: [Array.from({ length: width }, (_, i) => values[i] ?? "")]
-      }))
+    const data = rows.flatMap(
+      ({ rowNum, values }) => cellRuns(values.slice(0, width)).map(({ start, cells }) => {
+        const from = r.startColumnIndex + start + 1;
+        return {
+          range: `${q}!${colLetter(from)}${rowNum}:${colLetter(from + cells.length - 1)}${rowNum}`,
+          values: [cells.map((c) => c ?? "")]
+        };
+      })
     );
+    await this.api.batchUpdateValues(data);
   }
   async remove(rowNums) {
     if (!rowNums.length) return;
@@ -772,14 +792,31 @@ var Model = class {
       if (f.auto && f.type !== "date") {
         throw new GSheetError("SCHEMA", `[${name}] "${key}": auto needs a date field`);
       }
+      if (f.computed) {
+        const clash = ["required", "unique", "default", "auto"].filter(
+          (o) => f[o] !== void 0 && f[o] !== false
+        );
+        if (clash.length) {
+          throw new GSheetError(
+            "SCHEMA",
+            `[${name}] "${key}" is computed (filled by the sheet), so it cannot have: ${clash.join(", ")}`
+          );
+        }
+      }
       this.fields[key] = f;
     }
     this.autoFields = Object.keys(this.fields).filter((k) => this.fields[k].auto);
+    this.computedFields = Object.keys(this.fields).filter((k) => this.fields[k].computed);
     this.columns = [
       { name: this.idColumn, type: "string" },
-      ...Object.entries(this.fields).map(([n, f]) => ({ name: n, type: f.type, enum: f.enum }))
+      ...Object.entries(this.fields).filter(([, f]) => !f.computed).map(([n, f]) => ({ name: n, type: f.type, enum: f.enum }))
     ];
-    this.managed = new Set(this.columns.map((c) => c.name));
+    this.types = new Map([
+      [this.idColumn, "string"],
+      ...Object.entries(this.fields).map(([n, f]) => [n, f.type])
+    ]);
+    this.managed = new Set(this.types.keys());
+    this.writable = new Set(this.columns.map((c) => c.name));
   }
   name;
   opts;
@@ -787,12 +824,22 @@ var Model = class {
   fields;
   idColumn;
   autoFields;
+  computedFields;
+  /** Columns the model reads: the id column and every field. */
   managed;
+  /** Columns the model writes: the id column and every field that is not computed. */
+  writable;
+  types;
+  /** Columns the model may create or add to the sheet (computed ones are owned by the sheet). */
   columns;
   driver;
   header = [];
   ready;
   cache;
+  /** A new row id, from `generateId` when given. */
+  newId() {
+    return this.opts.generateId ? this.opts.generateId() : (0, import_node_crypto.randomUUID)();
+  }
   /* ------------------------------ setup ------------------------------ */
   /** "table" or "sheet" once connected (after the first call or sync()). */
   get source() {
@@ -824,40 +871,55 @@ var Model = class {
     return col === this.idColumn ? "id" : col;
   }
   typeOf(col) {
-    return this.columns.find((c) => c.name === col)?.type ?? "string";
+    return this.types.get(col) ?? "string";
   }
   toRow(raw) {
     const row = {};
+    for (const k of this.computedFields) row[k] = null;
     this.header.forEach((col, i) => {
       if (this.managed.has(col)) row[this.prop(col)] = deserialize(raw[i], this.typeOf(col));
     });
     return row;
   }
-  toCells(rec, base) {
+  /** A whole new row. Columns the model does not write are left empty. */
+  toCells(rec) {
     const driver = this.driver;
     return this.header.map(
-      (col, i) => this.managed.has(col) ? serialize(rec[this.prop(col)], this.typeOf(col), driver.dateFormat) : base?.[i] ?? null
+      (col) => this.writable.has(col) ? serialize(rec[this.prop(col)], this.typeOf(col), driver.dateFormat) : null
+    );
+  }
+  /**
+   * Only the cells of `keys` (property names). Every other cell is `undefined`, which the drivers
+   * leave untouched, so formulas and columns the model does not own are never overwritten.
+   */
+  toPatch(rec, keys) {
+    const driver = this.driver;
+    return this.header.map(
+      (col) => this.writable.has(col) && keys.has(this.prop(col)) ? serialize(rec[this.prop(col)], this.typeOf(col), driver.dateFormat) : void 0
     );
   }
   async load(fresh = false) {
     await this.sync();
     const ttl = this.opts.cache ? this.opts.cache.ttlMs : 0;
     if (!fresh && ttl && this.cache && Date.now() - this.cache.at < ttl) return this.cache.rows;
-    const rows = (await this.driver.read()).filter((r) => r.values.some((v) => v !== "" && v != null && v !== false)).map((r) => ({ rowNum: r.rowNum, raw: r.values, row: this.toRow(r.values) }));
+    const rows = (await this.driver.read()).filter((r) => r.values.some((v) => v !== "" && v != null && v !== false)).map((r) => ({ rowNum: r.rowNum, row: this.toRow(r.values) }));
     if (this.opts.healIds ?? this.idColumn === "id") {
       const orphans = rows.filter((r) => !r.row.id);
       if (orphans.length) {
         const now = /* @__PURE__ */ new Date();
-        for (const o of orphans) {
-          o.row.id = (0, import_node_crypto.randomUUID)();
+        const updates = orphans.map((o) => {
+          const r = o.row;
+          const keys = /* @__PURE__ */ new Set(["id"]);
+          r.id = this.newId();
           for (const k of this.autoFields) {
-            const r = o.row;
-            if (r[k] == null) r[k] = now;
+            if (r[k] == null) {
+              r[k] = now;
+              keys.add(k);
+            }
           }
-        }
-        await this.driver.update(
-          orphans.map((o) => ({ rowNum: o.rowNum, values: this.toCells(o.row, o.raw) }))
-        );
+          return { rowNum: o.rowNum, values: this.toPatch(r, keys) };
+        });
+        await this.driver.update(updates);
       }
     }
     this.cache = ttl ? { at: Date.now(), rows } : void 0;
@@ -904,6 +966,9 @@ var Model = class {
     for (const k of Object.keys(input)) {
       if (!(k in this.fields) && !(allowId && k === "id")) {
         throw new GSheetError("VALIDATION", `[${this.name}] unknown field "${k}"`);
+      }
+      if (this.fields[k]?.computed && input[k] !== void 0) {
+        throw new GSheetError("VALIDATION", `[${this.name}] "${k}" is computed by the sheet and cannot be written`);
       }
     }
   }
@@ -964,6 +1029,10 @@ var Model = class {
       this.assertKnown(input, true);
       const rec = {};
       for (const [key, def] of Object.entries(this.fields)) {
+        if (def.computed) {
+          rec[key] = null;
+          continue;
+        }
         let v = input[key];
         if (v === void 0 && def.auto) v = now;
         else if (v === void 0 && def.default !== void 0) {
@@ -972,7 +1041,7 @@ var Model = class {
         rec[key] = this.normalize(key, def, v);
         this.requireValue(key, def, rec[key]);
       }
-      rec.id = input.id ?? (0, import_node_crypto.randomUUID)();
+      rec.id = input.id ?? this.newId();
       return rec;
     });
     this.assertUnique(records, await this.load(true));
@@ -998,16 +1067,18 @@ var Model = class {
       this.requireValue(key, def, clean[key]);
     }
     const now = /* @__PURE__ */ new Date();
+    const keys = new Set(Object.keys(clean));
+    for (const k of this.autoFields) if (this.fields[k].auto === "update") keys.add(k);
     const next = targets.map((t) => {
       const rec = { ...t.row, ...clean };
       for (const k of this.autoFields) {
         if (this.fields[k].auto === "update" && !(k in clean)) rec[k] = now;
       }
-      return { rowNum: t.rowNum, raw: t.raw, rec };
+      return { rowNum: t.rowNum, rec };
     });
     const touchedUnique = Object.keys(clean).filter((k) => this.fields[k].unique);
     if (touchedUnique.length) this.assertUnique(next.map((n) => n.rec), all, touchedUnique);
-    await this.driver.update(next.map((n) => ({ rowNum: n.rowNum, values: this.toCells(n.rec, n.raw) })));
+    await this.driver.update(next.map((n) => ({ rowNum: n.rowNum, values: this.toPatch(n.rec, keys) })));
     this.invalidate();
     return next.map((n) => n.rec);
   }
@@ -1083,6 +1154,11 @@ var ShardedModel = class {
     this.fieldType = type;
     this.limit = concurrency ?? 4;
     this.autoUpdate = Object.entries(schema).filter(([, d]) => typeof d !== "string" && d.auto === "update").map(([k]) => k);
+    this.computed = Object.entries(schema).filter(([, d]) => typeof d !== "string" && d.computed).map(([k]) => k);
+    const computedPartition = schema[partitionBy];
+    if (typeof computedPartition !== "string" && computedPartition?.computed) {
+      throw new GSheetError("SCHEMA", `[${name}] partitionBy "${partitionBy}" cannot be a computed field`);
+    }
     const bound = (v, what) => {
       if (v === void 0) return void 0;
       const k = toKey(v, type);
@@ -1124,6 +1200,7 @@ var ShardedModel = class {
   fieldType;
   limit;
   autoUpdate;
+  computed;
   /* ------------------------------ routing ------------------------------ */
   key(v) {
     return toKey(v, this.fieldType);
@@ -1377,6 +1454,7 @@ var ShardedModel = class {
         rows.map((r) => {
           const next = { ...r, ...patch };
           for (const k of this.autoUpdate) if (!(k in patch)) next[k] = now;
+          for (const k of this.computed) delete next[k];
           return next;
         })
       );
@@ -1499,6 +1577,7 @@ var GSheetDB = class {
   SheetDriver,
   SheetsApi,
   TableDriver,
+  cellRuns,
   join,
   resolveDriver
 });

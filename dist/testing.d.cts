@@ -1,4 +1,4 @@
-import { D as Driver, a as DateFormat, b as ColumnSpec, c as RawRow, d as Cell } from './types-BfjImFSN.cjs';
+import { D as Driver, a as DateFormat, b as ColumnSpec, c as RawRow, d as Cell, e as RowUpdate } from './types-BPyFbZCg.cjs';
 
 /**
  * In-memory driver for unit-testing code that uses gsheet-orm without touching Google.
@@ -20,10 +20,8 @@ declare class MemoryDriver implements Driver {
     }): Promise<string[]>;
     read(): Promise<RawRow[]>;
     append(rows: Cell[][]): Promise<void>;
-    update(rows: {
-        rowNum: number;
-        values: Cell[];
-    }[]): Promise<void>;
+    /** Writes only the defined cells, like the real drivers. */
+    update(rows: RowUpdate[]): Promise<void>;
     remove(rowNums: number[]): Promise<void>;
 }
 

@@ -5,6 +5,20 @@ interface ColumnSpec {
     type: FieldType;
     enum?: readonly string[];
 }
+/**
+ * One row to update. `values` follows the header order. A cell that is `undefined` (or past the end
+ * of the array) is left untouched in the sheet, so formulas and columns the model does not own survive.
+ * `null` clears the cell.
+ */
+interface RowUpdate {
+    rowNum: number;
+    values: (Cell | undefined)[];
+}
+/** Contiguous runs of cells to write in one row: `start` is the 0-based column offset. */
+declare function cellRuns(values: (Cell | undefined)[]): {
+    start: number;
+    cells: Cell[];
+}[];
 interface RawRow {
     /** 1-based row number in the spreadsheet. */
     rowNum: number;
@@ -22,10 +36,8 @@ interface Driver {
     /** All data rows (header and footer excluded). May include blank rows. */
     read(): Promise<RawRow[]>;
     append(rows: Cell[][]): Promise<void>;
-    update(rows: {
-        rowNum: number;
-        values: Cell[];
-    }[]): Promise<void>;
+    /** Writes only the given cells of each row. See `RowUpdate`. */
+    update(rows: RowUpdate[]): Promise<void>;
     remove(rowNums: number[]): Promise<void>;
 }
 
@@ -45,6 +57,13 @@ interface FieldDef {
      * Nothing is added to your sheet unless you declare such a field.
      */
     auto?: "create" | "update";
+    /**
+     * Read-only column filled by the sheet, for example a formula or a lookup.
+     * The model reads it but never writes it: not on create, update or id healing, and it is not
+     * accepted in create or update input. It cannot be combined with required, unique, default or auto.
+     * A computed column is never added by the library; when it is missing from the sheet it reads as null.
+     */
+    computed?: boolean;
 }
 type Schema = Record<string, FieldType | FieldDef>;
 type TypeName<F> = F extends FieldType ? F : F extends {
@@ -55,10 +74,18 @@ type EnumOf<F> = F extends {
 } ? E : never;
 type Base<T> = T extends "string" ? string : T extends "number" ? number : T extends "boolean" ? boolean : T extends "date" ? Date : unknown;
 type ValueOf<F> = ([EnumOf<F>] extends [never] ? Base<TypeName<F>> : EnumOf<F>) | (F extends {
+    computed: true;
+} ? null : F extends {
     required: true;
 } ? never : F extends {
     auto: "create" | "update";
 } ? never : null);
+/** Keys of fields the model writes (every field except `computed` ones). */
+type WritableKeys<S extends Schema> = {
+    [K in keyof S]: S[K] extends {
+        computed: true;
+    } ? never : K;
+}[keyof S];
 type SystemFields = {
     id: string;
 };
@@ -66,21 +93,21 @@ type Row<S extends Schema> = SystemFields & {
     -readonly [K in keyof S]: ValueOf<S[K]>;
 };
 type RequiredKeys<S extends Schema> = {
-    [K in keyof S]: S[K] extends {
+    [K in WritableKeys<S>]: S[K] extends {
         required: true;
     } ? (S[K] extends {
         default: unknown;
     } ? never : K) : never;
-}[keyof S];
+}[WritableKeys<S>];
 type CreateInput<S extends Schema> = {
     id?: string;
 } & {
     [K in RequiredKeys<S>]: ValueOf<S[K]>;
 } & {
-    [K in Exclude<keyof S, RequiredKeys<S>>]?: ValueOf<S[K]>;
+    [K in Exclude<WritableKeys<S>, RequiredKeys<S>>]?: ValueOf<S[K]>;
 };
 type UpdateInput<S extends Schema> = {
-    -readonly [K in keyof S]?: ValueOf<S[K]>;
+    -readonly [K in WritableKeys<S>]?: ValueOf<S[K]>;
 };
 type InferRow<M> = M extends {
     readonly __schema?: infer S extends Schema;
@@ -143,6 +170,11 @@ interface ModelOptions {
      * Default true with the default "id" column, false when you set `idColumn` (your own ids are not overwritten).
      */
     healIds?: boolean;
+    /**
+     * Makes the id of a new row: used on create when no id is given, and when healing ids.
+     * Default `crypto.randomUUID()` (UUID v4). Pass for example uuid's `v7` for ids that sort by creation time.
+     */
+    generateId?: () => string;
     /** In-memory read cache. Writes always read fresh and invalidate it. */
     cache?: {
         ttlMs: number;
@@ -151,4 +183,4 @@ interface ModelOptions {
     driver?: Driver;
 }
 
-export type { CreateInput as C, Driver as D, FindOptions as F, InferRow as I, ModelOptions as M, OrderBy as O, Row as R, Schema as S, UpdateInput as U, Where as W, DateFormat as a, ColumnSpec as b, RawRow as c, Cell as d, FieldDef as e, FieldType as f, Operator as g, SystemFields as h };
+export { type CreateInput as C, type Driver as D, type FindOptions as F, type InferRow as I, type ModelOptions as M, type OrderBy as O, type Row as R, type Schema as S, type UpdateInput as U, type Where as W, type DateFormat as a, type ColumnSpec as b, type RawRow as c, type Cell as d, type RowUpdate as e, type FieldDef as f, type FieldType as g, type Operator as h, type SystemFields as i, type WritableKeys as j, cellRuns as k };

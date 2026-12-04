@@ -99,6 +99,7 @@ export class ShardedModel<S extends Schema = Schema> {
   private readonly fieldType: "date" | "number";
   private readonly limit: number;
   private readonly autoUpdate: string[];
+  private readonly computed: string[];
 
   constructor(
     readonly name: string,
@@ -120,6 +121,13 @@ export class ShardedModel<S extends Schema = Schema> {
     this.autoUpdate = Object.entries(schema)
       .filter(([, d]) => typeof d !== "string" && d.auto === "update")
       .map(([k]) => k);
+    this.computed = Object.entries(schema)
+      .filter(([, d]) => typeof d !== "string" && d.computed)
+      .map(([k]) => k);
+    const computedPartition = schema[partitionBy];
+    if (typeof computedPartition !== "string" && computedPartition?.computed) {
+      throw new GSheetError("SCHEMA", `[${name}] partitionBy "${partitionBy}" cannot be a computed field`);
+    }
 
     const bound = (v: Date | string | number | undefined, what: string): number | undefined => {
       if (v === undefined) return undefined;
@@ -453,6 +461,7 @@ export class ShardedModel<S extends Schema = Schema> {
         rows.map((r) => {
           const next: Rec = { ...r, ...patch };
           for (const k of this.autoUpdate) if (!(k in patch)) next[k] = now;
+          for (const k of this.computed) delete next[k]; // the target sheet computes these itself
           return next as unknown as CreateInput<S>;
         }),
       );

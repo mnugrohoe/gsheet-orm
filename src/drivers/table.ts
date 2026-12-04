@@ -2,7 +2,7 @@ import { colLetter, quoteSheet } from "../a1.js";
 import type { SheetsApiLike, TableMeta } from "../client.js";
 import { GSheetError } from "../errors.js";
 import { ROW_BUFFER, addColumnsRequest, addRowsRequest, isGridError } from "./grow.js";
-import type { Cell, ColumnSpec, DateFormat, Driver, RawRow } from "./driver.js";
+import { cellRuns, type Cell, type ColumnSpec, type DateFormat, type Driver, type RawRow, type RowUpdate } from "./driver.js";
 
 const COLUMN_TYPE = {
   string: "TEXT",
@@ -255,18 +255,22 @@ export class TableDriver implements Driver {
     }
   }
 
-  async update(rows: { rowNum: number; values: Cell[] }[]): Promise<void> {
+  async update(rows: RowUpdate[]): Promise<void> {
     if (!rows.length) return;
     const meta = this.meta ?? (await this.fetchMeta());
     const r = meta.range;
     const q = quoteSheet(meta.sheetTitle);
     const width = this.width(meta);
-    await this.api.batchUpdateValues(
-      rows.map(({ rowNum, values }) => ({
-        range: `${q}!${colLetter(r.startColumnIndex + 1)}${rowNum}:${colLetter(r.endColumnIndex)}${rowNum}`,
-        values: [Array.from({ length: width }, (_, i) => values[i] ?? "")],
-      })),
+    const data = rows.flatMap(({ rowNum, values }) =>
+      cellRuns(values.slice(0, width)).map(({ start, cells }) => {
+        const from = r.startColumnIndex + start + 1;
+        return {
+          range: `${q}!${colLetter(from)}${rowNum}:${colLetter(from + cells.length - 1)}${rowNum}`,
+          values: [cells.map((c) => c ?? "")],
+        };
+      }),
     );
+    await this.api.batchUpdateValues(data);
   }
 
   async remove(rowNums: number[]): Promise<void> {

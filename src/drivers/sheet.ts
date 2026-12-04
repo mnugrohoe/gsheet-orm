@@ -2,7 +2,7 @@ import { colLetter, quoteSheet } from "../a1.js";
 import type { SheetsApiLike } from "../client.js";
 import { GSheetError } from "../errors.js";
 import { ROW_BUFFER, addColumnsRequest, addRowsRequest, isGridError } from "./grow.js";
-import type { Cell, ColumnSpec, DateFormat, Driver, RawRow } from "./driver.js";
+import { cellRuns, type Cell, type ColumnSpec, type DateFormat, type Driver, type RawRow, type RowUpdate } from "./driver.js";
 
 export interface SheetDriverConfig {
   tabName: string;
@@ -90,15 +90,15 @@ export class SheetDriver implements Driver {
     }
   }
 
-  async update(rows: { rowNum: number; values: Cell[] }[]): Promise<void> {
+  async update(rows: RowUpdate[]): Promise<void> {
     if (!rows.length) return;
-    const last = colLetter(this.width);
-    await this.api.batchUpdateValues(
-      rows.map(({ rowNum, values }) => ({
-        range: `${this.q}!A${rowNum}:${last}${rowNum}`,
-        values: [Array.from({ length: this.width }, (_, i) => values[i] ?? "")],
+    const data = rows.flatMap(({ rowNum, values }) =>
+      cellRuns(values.slice(0, this.width)).map(({ start, cells }) => ({
+        range: `${this.q}!${colLetter(start + 1)}${rowNum}:${colLetter(start + cells.length)}${rowNum}`,
+        values: [cells.map((c) => c ?? "")],
       })),
     );
+    await this.api.batchUpdateValues(data);
   }
 
   async remove(rowNums: number[]): Promise<void> {

@@ -24,8 +24,15 @@ var MemoryDriver = class {
   async append(rows) {
     this.rows.push(...rows.map((r) => [...r]));
   }
+  /** Writes only the defined cells, like the real drivers. */
   async update(rows) {
-    for (const { rowNum, values } of rows) this.rows[rowNum - 2] = [...values];
+    for (const { rowNum, values } of rows) {
+      const row = [...this.rows[rowNum - 2] ?? []];
+      values.forEach((v, i) => {
+        if (v !== void 0) row[i] = v;
+      });
+      this.rows[rowNum - 2] = row;
+    }
   }
   async remove(rowNums) {
     for (const n of [...rowNums].sort((a, b) => b - a))

@@ -23,8 +23,6 @@ const RESERVED = ["id"];
 interface Loaded<S extends Schema> {
   row: Row<S>;
   rowNum: number;
-  /** Raw cell values, kept so columns this model does not manage are written back untouched. */
-  raw: unknown[];
 }
 
 type Rec = Record<string, unknown>;
@@ -36,7 +34,13 @@ export class Model<S extends Schema = Schema> {
   private readonly fields: Record<string, FieldDef>;
   private readonly idColumn: string;
   private readonly autoFields: string[];
+  private readonly computedFields: string[];
+  /** Columns the model reads: the id column and every field. */
   private readonly managed: Set<string>;
+  /** Columns the model writes: the id column and every field that is not computed. */
+  private readonly writable: Set<string>;
+  private readonly types: Map<string, FieldType>;
+  /** Columns the model may create or add to the sheet (computed ones are owned by the sheet). */
   private readonly columns: ColumnSpec[];
   private driver?: Driver;
   private header: string[] = [];
@@ -65,14 +69,38 @@ export class Model<S extends Schema = Schema> {
       if (f.auto && f.type !== "date") {
         throw new GSheetError("SCHEMA", `[${name}] "${key}": auto needs a date field`);
       }
+      if (f.computed) {
+        const clash = (["required", "unique", "default", "auto"] as const).filter(
+          (o) => f[o] !== undefined && f[o] !== false,
+        );
+        if (clash.length) {
+          throw new GSheetError(
+            "SCHEMA",
+            `[${name}] "${key}" is computed (filled by the sheet), so it cannot have: ${clash.join(", ")}`,
+          );
+        }
+      }
       this.fields[key] = f;
     }
     this.autoFields = Object.keys(this.fields).filter((k) => this.fields[k]!.auto);
+    this.computedFields = Object.keys(this.fields).filter((k) => this.fields[k]!.computed);
     this.columns = [
       { name: this.idColumn, type: "string" },
-      ...Object.entries(this.fields).map(([n, f]) => ({ name: n, type: f.type, enum: f.enum })),
+      ...Object.entries(this.fields)
+        .filter(([, f]) => !f.computed)
+        .map(([n, f]) => ({ name: n, type: f.type, enum: f.enum })),
     ];
-    this.managed = new Set(this.columns.map((c) => c.name));
+    this.types = new Map<string, FieldType>([
+      [this.idColumn, "string"],
+      ...Object.entries(this.fields).map(([n, f]) => [n, f.type] as [string, FieldType]),
+    ]);
+    this.managed = new Set(this.types.keys());
+    this.writable = new Set(this.columns.map((c) => c.name));
+  }
+
+  /** A new row id, from `generateId` when given. */
+  private newId(): string {
+    return this.opts.generateId ? this.opts.generateId() : randomUUID();
   }
 
   /* ------------------------------ setup ------------------------------ */
@@ -114,23 +142,36 @@ export class Model<S extends Schema = Schema> {
   }
 
   private typeOf(col: string): FieldType {
-    return this.columns.find((c) => c.name === col)?.type ?? "string";
+    return this.types.get(col) ?? "string";
   }
 
   private toRow(raw: unknown[]): Row<S> {
     const row: Rec = {};
+    for (const k of this.computedFields) row[k] = null; // a computed column may be missing from the sheet
     this.header.forEach((col, i) => {
       if (this.managed.has(col)) row[this.prop(col)] = deserialize(raw[i], this.typeOf(col));
     });
     return row as Row<S>;
   }
 
-  private toCells(rec: Rec, base?: unknown[]): Cell[] {
+  /** A whole new row. Columns the model does not write are left empty. */
+  private toCells(rec: Rec): Cell[] {
     const driver = this.driver!;
-    return this.header.map((col, i) =>
-      this.managed.has(col)
+    return this.header.map((col) =>
+      this.writable.has(col) ? serialize(rec[this.prop(col)], this.typeOf(col), driver.dateFormat) : null,
+    );
+  }
+
+  /**
+   * Only the cells of `keys` (property names). Every other cell is `undefined`, which the drivers
+   * leave untouched, so formulas and columns the model does not own are never overwritten.
+   */
+  private toPatch(rec: Rec, keys: Set<string>): (Cell | undefined)[] {
+    const driver = this.driver!;
+    return this.header.map((col) =>
+      this.writable.has(col) && keys.has(this.prop(col))
         ? serialize(rec[this.prop(col)], this.typeOf(col), driver.dateFormat)
-        : ((base?.[i] ?? null) as Cell),
+        : undefined,
     );
   }
 
@@ -141,23 +182,27 @@ export class Model<S extends Schema = Schema> {
 
     const rows = (await this.driver!.read())
       .filter((r) => r.values.some((v) => v !== "" && v != null && v !== false))
-      .map((r) => ({ rowNum: r.rowNum, raw: r.values, row: this.toRow(r.values) }));
+      .map((r) => ({ rowNum: r.rowNum, row: this.toRow(r.values) }));
 
     // rows typed in by hand in Sheets have no id yet: assign one so they can be updated/deleted
     if (this.opts.healIds ?? this.idColumn === "id") {
       const orphans = rows.filter((r) => !r.row.id);
       if (orphans.length) {
         const now = new Date();
-        for (const o of orphans) {
-          o.row.id = randomUUID();
+        const updates = orphans.map((o) => {
+          const r = o.row as Rec;
+          const keys = new Set(["id"]);
+          r.id = this.newId();
           for (const k of this.autoFields) {
-            const r = o.row as Rec;
-            if (r[k] == null) r[k] = now;
+            if (r[k] == null) {
+              r[k] = now;
+              keys.add(k);
+            }
           }
-        }
-        await this.driver!.update(
-          orphans.map((o) => ({ rowNum: o.rowNum, values: this.toCells(o.row as Rec, o.raw) })),
-        );
+          // only the id and the empty timestamps are written: the rest of the hand-typed row stays as it is
+          return { rowNum: o.rowNum, values: this.toPatch(r, keys) };
+        });
+        await this.driver!.update(updates);
       }
     }
 
@@ -210,6 +255,9 @@ export class Model<S extends Schema = Schema> {
     for (const k of Object.keys(input)) {
       if (!(k in this.fields) && !(allowId && k === "id")) {
         throw new GSheetError("VALIDATION", `[${this.name}] unknown field "${k}"`);
+      }
+      if (this.fields[k]?.computed && input[k] !== undefined) {
+        throw new GSheetError("VALIDATION", `[${this.name}] "${k}" is computed by the sheet and cannot be written`);
       }
     }
   }
@@ -282,6 +330,10 @@ export class Model<S extends Schema = Schema> {
       this.assertKnown(input, true);
       const rec: Rec = {};
       for (const [key, def] of Object.entries(this.fields)) {
+        if (def.computed) {
+          rec[key] = null; // the sheet fills it later; it is never written
+          continue;
+        }
         let v = input[key];
         if (v === undefined && def.auto) v = now;
         else if (v === undefined && def.default !== undefined) {
@@ -290,7 +342,7 @@ export class Model<S extends Schema = Schema> {
         rec[key] = this.normalize(key, def, v);
         this.requireValue(key, def, rec[key]);
       }
-      rec.id = (input.id as string | undefined) ?? randomUUID();
+      rec.id = (input.id as string | undefined) ?? this.newId();
       return rec;
     });
 
@@ -322,18 +374,21 @@ export class Model<S extends Schema = Schema> {
     }
 
     const now = new Date();
+    const keys = new Set(Object.keys(clean));
+    for (const k of this.autoFields) if (this.fields[k]!.auto === "update") keys.add(k);
     const next = targets.map((t) => {
       const rec: Rec = { ...(t.row as Rec), ...clean };
       for (const k of this.autoFields) {
         if (this.fields[k]!.auto === "update" && !(k in clean)) rec[k] = now;
       }
-      return { rowNum: t.rowNum, raw: t.raw, rec };
+      return { rowNum: t.rowNum, rec };
     });
 
     const touchedUnique = Object.keys(clean).filter((k) => this.fields[k]!.unique);
     if (touchedUnique.length) this.assertUnique(next.map((n) => n.rec), all, touchedUnique);
 
-    await this.driver!.update(next.map((n) => ({ rowNum: n.rowNum, values: this.toCells(n.rec, n.raw) })));
+    // partial write: only the changed fields and the "update" timestamps
+    await this.driver!.update(next.map((n) => ({ rowNum: n.rowNum, values: this.toPatch(n.rec, keys) })));
     this.invalidate();
     return next.map((n) => n.rec as unknown as Row<S>);
   }

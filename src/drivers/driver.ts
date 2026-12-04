@@ -9,6 +9,31 @@ export interface ColumnSpec {
   enum?: readonly string[];
 }
 
+/**
+ * One row to update. `values` follows the header order. A cell that is `undefined` (or past the end
+ * of the array) is left untouched in the sheet, so formulas and columns the model does not own survive.
+ * `null` clears the cell.
+ */
+export interface RowUpdate {
+  rowNum: number;
+  values: (Cell | undefined)[];
+}
+
+/** Contiguous runs of cells to write in one row: `start` is the 0-based column offset. */
+export function cellRuns(values: (Cell | undefined)[]): { start: number; cells: Cell[] }[] {
+  const runs: { start: number; cells: Cell[] }[] = [];
+  let current: { start: number; cells: Cell[] } | undefined;
+  values.forEach((v, i) => {
+    if (v === undefined) {
+      current = undefined;
+      return;
+    }
+    if (!current) runs.push((current = { start: i, cells: [] }));
+    current.cells.push(v);
+  });
+  return runs;
+}
+
 export interface RawRow {
   /** 1-based row number in the spreadsheet. */
   rowNum: number;
@@ -25,6 +50,7 @@ export interface Driver {
   /** All data rows (header and footer excluded). May include blank rows. */
   read(): Promise<RawRow[]>;
   append(rows: Cell[][]): Promise<void>;
-  update(rows: { rowNum: number; values: Cell[] }[]): Promise<void>;
+  /** Writes only the given cells of each row. See `RowUpdate`. */
+  update(rows: RowUpdate[]): Promise<void>;
   remove(rowNums: number[]): Promise<void>;
 }

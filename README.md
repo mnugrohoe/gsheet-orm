@@ -195,7 +195,7 @@ await Orders.importMany(await OldOrders.findMany());
 
 ## Schema
 
-Fields are `"string" | "number" | "boolean" | "date" | "json"` or `{ type, required?, unique?, default?, enum?, auto? }`.
+Fields are `"string" | "number" | "boolean" | "date" | "json"` or `{ type, required?, unique?, default?, enum?, auto?, computed? }`.
 
 **The only column the library adds is the row id** (`id`, a UUID). Use a column you already have with `idColumn`, and add timestamps only if you want them:
 
@@ -214,7 +214,8 @@ const Transactions = db.model(
 Details: [row id and timestamps](./docs/API.md#row-id-and-timestamps).
 
 - Writes are validated: required, type, `enum`, unique, unknown field.
-- Extra columns you add by hand in Sheets are left untouched on update.
+- Updates are partial: only the fields you change (and `auto: "update"` timestamps) are written. Every other cell of the row, including formulas and columns you add by hand, is left untouched.
+- Formula or lookup columns can be read with `computed: true`. The model never writes them and never adds them.
 - Columns missing from the header are added (`migrate: true`, the default).
 - Rows typed in by hand in Sheets get an `id` assigned the next time the model reads them (`healIds`, on by default, off when you set `idColumn`).
 - The sheet grows by itself: rows and columns are added when a table or tab reaches the bottom or right edge of the grid.
@@ -251,6 +252,7 @@ db.model(name, schema, {
   migrate: true, // add missing columns
   idColumn: "id", // header of the row id column, e.g. "TransId" to reuse a column you have
   healIds: true, // give hand-added rows an id (default off with a custom idColumn)
+  generateId, // () => string for new ids, e.g. uuid's v7. Default crypto.randomUUID
   cache: { ttlMs: 5000 }, // optional read cache, invalidated by writes
 });
 ```

@@ -4,6 +4,7 @@ import type {
   DateFormat,
   Driver,
   RawRow,
+  RowUpdate,
 } from "./drivers/driver.js";
 
 /**
@@ -52,8 +53,15 @@ export class MemoryDriver implements Driver {
     this.rows.push(...rows.map((r) => [...r]));
   }
 
-  async update(rows: { rowNum: number; values: Cell[] }[]): Promise<void> {
-    for (const { rowNum, values } of rows) this.rows[rowNum - 2] = [...values];
+  /** Writes only the defined cells, like the real drivers. */
+  async update(rows: RowUpdate[]): Promise<void> {
+    for (const { rowNum, values } of rows) {
+      const row = [...(this.rows[rowNum - 2] ?? [])];
+      values.forEach((v, i) => {
+        if (v !== undefined) row[i] = v;
+      });
+      this.rows[rowNum - 2] = row;
+    }
   }
 
   async remove(rowNums: number[]): Promise<void> {

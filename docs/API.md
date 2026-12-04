@@ -148,6 +148,27 @@ Empty cells read as `null`. Table column types are only set when the library cre
 | `default`  | all         | A value, or a function called once per row. Used on create when the field is `undefined`.             |
 | `enum`     | `"string"`  | Allowed values. Validated on write. Becomes a dropdown column in a new table. Use `as const` for literal types. |
 | `auto`     | `"date"`    | `"create"`: set to now when the row is created. `"update"`: set to now on create and on every update. See [timestamps](#row-id-and-timestamps). |
+| `computed` | all         | Read-only column filled by the sheet (a formula or lookup). See [computed columns](#computed-columns). |
+
+### Computed columns
+
+Mark a column `computed: true` when the sheet fills it, for example a formula or a lookup next to a link column. The model reads it like any field, and never writes it:
+
+- It is left empty on create, and untouched on update and id healing.
+- Passing it to `create` or `update` throws `VALIDATION`. It is not part of `CreateInput` or `UpdateInput`.
+- It is typed `T | null`, and reads as `null` when the column does not exist.
+- It is never added to the sheet by `migrate`: the column, and its formula, are yours.
+- It cannot be combined with `required`, `unique`, `default` or `auto` (`SCHEMA`).
+
+```ts
+const Transaction = db.model("transaction", {
+  account_app_id: { type: "string", required: true },
+  account_name: { type: "string", computed: true }, // =XLOOKUP(...) in the sheet
+  amount_idr: { type: "number", computed: true },
+});
+```
+
+Whether a Sheets Table fills a formula column for a row added through the API depends on the sheet. Until it does, a new row's computed values read as `null`.
 
 ### Row id and timestamps
 
@@ -209,7 +230,8 @@ Third argument of `db.model`. Everything is optional.
 | `create`        | `true`   | Create the tab and table when missing. With `false` a missing one throws `SCHEMA`.                  |
 | `migrate`       | `true`   | Add schema columns missing from the header. With `false` a missing column throws `SCHEMA`. **For a Table you already use, prefer `false`** (see [Existing sheets](#existing-sheets-and-sheet-size)). |
 | `idColumn`      | `"id"`   | Header of the column that holds the row id. Set it to an existing column such as `"TransId"` to avoid an extra column. See [Row id and timestamps](#row-id-and-timestamps). |
-| `healIds`       | `true` (`false` with a custom `idColumn`) | Give an `id` to rows typed in by hand in Sheets, the next time the model reads. |
+| `healIds`       | `true` (`false` with a custom `idColumn`) | Give an `id` to rows typed in by hand in Sheets, the next time the model reads. Only the id cell and empty `auto` timestamps are written. Set `true` with a custom `idColumn` to heal it too. |
+| `generateId`    | `crypto.randomUUID` | `() => string` that makes new ids, on create (when no `id` is given) and when healing. For example `import { v7 } from "uuid"` and `generateId: v7` for ids that sort by creation time. |
 | `cache`         | off      | `{ ttlMs: number }`. See [Caching](#caching).                                                       |
 | `driver`        | none     | Custom storage, mostly for tests. See [Testing](#testing).                                          |
 
@@ -433,6 +455,7 @@ await Item.importMany([
 ### Behavior to know
 
 - Every update and delete reads the sheet first to find the rows, so each costs at least two API calls.
+- Updates are partial. Only the cells of the fields you pass, plus `auto: "update"` timestamps, are written. Formulas, `computed` columns and columns outside the schema keep their content, and a hand edit to another field of the same row is not overwritten.
 - There are no transactions. Two writers at the same time can race.
 - Values are written raw, so a string like `=1+1` is stored as text and never runs as a formula.
 
@@ -824,7 +847,7 @@ const Orders = db.sharded("orders", schema, {
 Most apps never need these.
 
 - **`db.apiFor(spreadsheetId)`** returns a `SheetsApi` with `listSheets`, `batchUpdate`, `getValues`, `updateValues`, `batchUpdateValues`, `appendValues`. It retries like the models do.
-- **Custom storage.** Implement the exported `Driver` interface (`init`, `read`, `append`, `update`, `remove`, plus `kind` and `dateFormat`) and pass it as `driver`. `TableDriver`, `SheetDriver` and `resolveDriver` are exported too.
+- **Custom storage.** Implement the exported `Driver` interface (`init`, `read`, `append`, `update`, `remove`, plus `kind` and `dateFormat`) and pass it as `driver`. In `update`, a cell that is `undefined` must be left untouched (`RowUpdate`); `cellRuns(values)` splits a row into the runs to write. `TableDriver`, `SheetDriver` and `resolveDriver` are exported too.
 - **Own HTTP client.** `SheetsApiLike` is the small interface the drivers need. Pass it to `resolveDriver` if you want a different transport.
 
 ---

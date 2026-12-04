@@ -17,6 +17,13 @@ export interface FieldDef {
    * Nothing is added to your sheet unless you declare such a field.
    */
   auto?: "create" | "update";
+  /**
+   * Read-only column filled by the sheet, for example a formula or a lookup.
+   * The model reads it but never writes it: not on create, update or id healing, and it is not
+   * accepted in create or update input. It cannot be combined with required, unique, default or auto.
+   * A computed column is never added by the library; when it is missing from the sheet it reads as null.
+   */
+  computed?: boolean;
 }
 
 export type Schema = Record<string, FieldType | FieldDef>;
@@ -34,21 +41,32 @@ type Base<T> = T extends "string"
         : unknown;
 
 export type ValueOf<F> = ([EnumOf<F>] extends [never] ? Base<TypeName<F>> : EnumOf<F>) |
-  (F extends { required: true } ? never : F extends { auto: "create" | "update" } ? never : null);
+  (F extends { computed: true }
+    ? null
+    : F extends { required: true }
+      ? never
+      : F extends { auto: "create" | "update" }
+        ? never
+        : null);
+
+/** Keys of fields the model writes (every field except `computed` ones). */
+export type WritableKeys<S extends Schema> = {
+  [K in keyof S]: S[K] extends { computed: true } ? never : K;
+}[keyof S];
 
 export type SystemFields = { id: string };
 
 export type Row<S extends Schema> = SystemFields & { -readonly [K in keyof S]: ValueOf<S[K]> };
 
 type RequiredKeys<S extends Schema> = {
-  [K in keyof S]: S[K] extends { required: true } ? (S[K] extends { default: unknown } ? never : K) : never;
-}[keyof S];
+  [K in WritableKeys<S>]: S[K] extends { required: true } ? (S[K] extends { default: unknown } ? never : K) : never;
+}[WritableKeys<S>];
 
 export type CreateInput<S extends Schema> = { id?: string } & {
   [K in RequiredKeys<S>]: ValueOf<S[K]>;
-} & { [K in Exclude<keyof S, RequiredKeys<S>>]?: ValueOf<S[K]> };
+} & { [K in Exclude<WritableKeys<S>, RequiredKeys<S>>]?: ValueOf<S[K]> };
 
-export type UpdateInput<S extends Schema> = { -readonly [K in keyof S]?: ValueOf<S[K]> };
+export type UpdateInput<S extends Schema> = { -readonly [K in WritableKeys<S>]?: ValueOf<S[K]> };
 
 export type InferRow<M> = M extends { readonly __schema?: infer S extends Schema } ? Row<S> : never;
 
@@ -111,6 +129,11 @@ export interface ModelOptions {
    * Default true with the default "id" column, false when you set `idColumn` (your own ids are not overwritten).
    */
   healIds?: boolean;
+  /**
+   * Makes the id of a new row: used on create when no id is given, and when healing ids.
+   * Default `crypto.randomUUID()` (UUID v4). Pass for example uuid's `v7` for ids that sort by creation time.
+   */
+  generateId?: () => string;
   /** In-memory read cache. Writes always read fresh and invalidate it. */
   cache?: { ttlMs: number } | false;
   /** Custom storage driver (mainly for tests, see "gsheet-orm/testing"). */
