@@ -248,8 +248,20 @@ export class TableDriver implements Driver {
     // A new Table keeps one empty row (Google cannot append to a Table without body rows), and
     // appendCells always adds below it. Fill that row first, so the table has no blank row.
     // Only cells with a value are written: a formula that shows blank in that row stays.
-    const r = meta.range;
-    const bodyRows = r.endRowIndex - r.startRowIndex - 1 - (meta.hasFooter ? 1 : 0);
+    let r = meta.range;
+    let bodyRows = r.endRowIndex - r.startRowIndex - 1 - (meta.hasFooter ? 1 : 0);
+    if (bodyRows === 0 && !meta.hasFooter) {
+      // header only (its last row was deleted): Google answers appendCells with a 500.
+      // Give the table one empty body row again, then fill it like a new table.
+      if (meta.gridRows !== undefined && r.endRowIndex + 1 > meta.gridRows) {
+        await this.api.batchUpdate([addRowsRequest(sheetId, ROW_BUFFER)]);
+        meta.gridRows += ROW_BUFFER;
+      }
+      r = { ...r, endRowIndex: r.endRowIndex + 1 };
+      await this.api.batchUpdate([{ updateTable: { table: { tableId: meta.tableId, range: r }, fields: "range" } }]);
+      meta.range = r;
+      bodyRows = 1;
+    }
     if (bodyRows === 1) {
       const rowNum = r.startRowIndex + 2;
       const q = quoteSheet(meta.sheetTitle);
@@ -322,8 +334,20 @@ export class TableDriver implements Driver {
     if (!rowNums.length) return;
     const meta = this.meta ?? (await this.fetchMeta());
     const r = meta.range;
+    let targets = [...new Set(rowNums)];
+
+    // Emptying the table would leave only its header, and Google cannot append to that (500).
+    // Keep the top row instead: clear its values but not its formulas (a formula row stays one).
+    const top = r.startRowIndex + 2;
+    const bodyRows = r.endRowIndex - r.startRowIndex - 1 - (meta.hasFooter ? 1 : 0);
+    if (bodyRows > 0 && targets.length >= bodyRows && targets.includes(top)) {
+      targets = targets.filter((n) => n !== top);
+      await this.clearKeepingFormulas(meta, top);
+    }
+    if (!targets.length) return;
+
     // bottom-up so earlier row numbers stay valid
-    const requests = [...rowNums]
+    const requests = targets
       .sort((a, b) => b - a)
       .map((rowNum) => ({
         deleteRange: {
@@ -338,5 +362,23 @@ export class TableDriver implements Driver {
         },
       }));
     await this.api.batchUpdate(requests);
+  }
+
+  private async clearKeepingFormulas(meta: TableMeta, rowNum: number) {
+    const r = meta.range;
+    const q = quoteSheet(meta.sheetTitle);
+    const width = this.width(meta);
+    const range = `${q}!${colLetter(r.startColumnIndex + 1)}${rowNum}:${colLetter(r.endColumnIndex)}${rowNum}`;
+    const mask = (await this.api.formulaMask?.(range))?.[0] ?? [];
+    const cells: (Cell | undefined)[] = Array.from({ length: width }, (_, i) => (mask[i] ? undefined : ""));
+    await this.api.batchUpdateValues(
+      cellRuns(cells).map(({ start, cells: run }) => {
+        const from = r.startColumnIndex + start + 1;
+        return {
+          range: `${q}!${colLetter(from)}${rowNum}:${colLetter(from + run.length - 1)}${rowNum}`,
+          values: [run],
+        };
+      }),
+    );
   }
 }

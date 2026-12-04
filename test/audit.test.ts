@@ -137,3 +137,19 @@ describe("sharded model partitioned by an auto or default field", () => {
     expect(b.rows).toHaveLength(1);
   });
 });
+
+import { retryDelay } from "../src/client.js";
+
+describe("retry delays (audit 2026-12)", () => {
+  it("waits for Retry-After on 429", () => {
+    expect(retryDelay(429, { response: { headers: { "retry-after": "12" } } }, 0, 500)).toBe(12_000);
+  });
+  it("backs off long enough for a per-minute quota on 429", () => {
+    const total = [0, 1, 2, 3].reduce((s, a) => s + retryDelay(429, {}, a, 500), 0);
+    expect(total).toBeGreaterThan(45_000); // 65 s with jitter 0.75..1.25: at least 48.75 s
+    expect(retryDelay(429, {}, 9, 500)).toBeLessThanOrEqual(30_000 * 1.25);
+  });
+  it("keeps short delays for other errors", () => {
+    expect(retryDelay(503, {}, 0, 500)).toBeLessThanOrEqual(625);
+  });
+});

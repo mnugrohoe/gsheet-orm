@@ -49,6 +49,11 @@ export interface SheetsApiLike {
   updateValues(range: string, values: unknown[][]): Promise<void>;
   batchUpdateValues(data: { range: string; values: unknown[][] }[]): Promise<void>;
   appendValues(range: string, values: unknown[][]): Promise<void>;
+  /**
+   * Optional: which cells of a range hold a formula (true) rather than a value. Rendered values cannot
+   * tell `=1+1` from the text "=1+1". Used to keep formulas when a Table's last row is emptied.
+   */
+  formulaMask?(range: string): Promise<boolean[][]>;
 }
 
 const RETRYABLE = new Set([408, 429, 500, 502, 503, 504]);
@@ -56,6 +61,22 @@ const RETRYABLE = new Set([408, 429, 500, 502, 503, 504]);
 function statusOf(err: any): number | undefined {
   const s = err?.response?.status ?? err?.status ?? err?.code;
   return typeof s === "number" ? s : typeof s === "string" && /^\d+$/.test(s) ? Number(s) : undefined;
+}
+
+/**
+ * Wait before a retry. Sheets quotas are per minute (for example 60 reads per minute per user), so a
+ * 429 waits much longer than other errors: the Retry-After header when Google sends one, else
+ * 10 x baseDelayMs doubled each time, at most 30 s (default: 5 s, 10 s, 20 s, 30 s, just over a minute).
+ */
+export function retryDelay(status: number | undefined, err: any, attempt: number, baseDelayMs: number): number {
+  const jitter = 0.75 + Math.random() * 0.5;
+  if (status === 429) {
+    const header = err?.response?.headers?.["retry-after"];
+    const seconds = Number(header);
+    if (header != null && Number.isFinite(seconds) && seconds >= 0) return seconds * 1000;
+    return Math.min(30_000, baseDelayMs * 10 * 2 ** attempt) * jitter;
+  }
+  return baseDelayMs * 2 ** attempt * jitter;
 }
 
 export type SheetsGetter = () => sheets_v4.Sheets;
@@ -121,7 +142,7 @@ export class SheetsApi implements SheetsApiLike {
         const status = statusOf(err);
         const network = ["ECONNRESET", "ETIMEDOUT", "EAI_AGAIN"].includes(err?.code);
         if (attempt < this.retries && ((status && RETRYABLE.has(status)) || network)) {
-          const delay = this.baseDelayMs * 2 ** attempt * (0.75 + Math.random() * 0.5);
+          const delay = retryDelay(status, err, attempt, this.baseDelayMs);
           await new Promise((res) => setTimeout(res, delay));
           continue;
         }
@@ -197,6 +218,19 @@ export class SheetsApi implements SheetsApiLike {
         requestBody: { valueInputOption: "RAW", data: data as any[] },
       }),
     );
+  }
+
+  async formulaMask(range: string): Promise<boolean[][]> {
+    const res = await this.call(() =>
+      this.api.spreadsheets.get({
+        spreadsheetId: this.spreadsheetId,
+        ranges: [range],
+        includeGridData: true,
+        fields: "sheets(data(rowData(values(userEnteredValue(formulaValue)))))",
+      }),
+    );
+    const rows = res.data.sheets?.[0]?.data?.[0]?.rowData ?? [];
+    return rows.map((r: any) => (r.values ?? []).map((v: any) => v?.userEnteredValue?.formulaValue != null));
   }
 
   async appendValues(range: string, values: unknown[][]): Promise<void> {

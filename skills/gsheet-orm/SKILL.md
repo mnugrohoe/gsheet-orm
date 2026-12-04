@@ -75,6 +75,7 @@ await Transaction.deleteById(id);
 - Id healing writes only the id cell and empty `auto` dates of rows typed in by hand.
 - Values are written raw: `"=1+1"` is stored as text, never run.
 - Every update or delete reads first, so it costs at least two API calls. Mind the quota (about 60 reads per minute per user); use `cache` for read-heavy pages and `{ fresh: true }` when a read must skip it.
+- A Table is never emptied by `delete`: the last row is cleared and keeps its formulas. A 429 quota error is retried for about a minute.
 - No transactions or locks. Two writers can race; `unique` is checked against the last read only.
 - A Sheets Table may or may not fill a formula column for a row added through the API. Until it does, the new row's computed values read as `null`; do not treat that as an error.
 

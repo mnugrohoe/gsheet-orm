@@ -61,7 +61,7 @@ The entry point. It holds the Google login and creates models.
 | `spreadsheetId` | `string`                                      | none                                         | Default spreadsheet. Optional if every model sets its own `spreadsheetId` or uses shards.    |
 | `credentials`   | `{ clientEmail: string; privateKey: string }` | env `GOOGLE_SERVICE_ACCOUNT_EMAIL` / `GOOGLE_PRIVATE_KEY` | Service account. A literal `\n` in the private key is converted to a newline.                |
 | `auth`          | auth client                                   | none                                         | Your own `GoogleAuth`, `JWT` or `OAuth2Client`. Takes precedence over `credentials`.         |
-| `retry`         | `{ retries?: number; baseDelayMs?: number }` or `false` | `{ retries: 4, baseDelayMs: 500 }` | Retries on HTTP 408, 429, 500, 502, 503, 504 and network resets, with exponential backoff. |
+| `retry`         | `{ retries?: number; baseDelayMs?: number }` or `false` | `{ retries: 4, baseDelayMs: 500 }` | Retries on HTTP 408, 429, 500, 502, 503, 504 and network resets, with exponential backoff. A 429 (quota, counted per minute) waits for `Retry-After`, else 10 x `baseDelayMs` doubled each time, at most 30 s: 5, 10, 20 and 30 s by default. |
 | `shards`        | `ShardDef[]`                                  | none                                         | Spreadsheets the database is split over, by range. Models opt in with `partitionBy`. See [Sharding](#sharding-one-model-over-many-spreadsheets). |
 | `concurrency`   | `number`                                      | `4`                                          | Max spreadsheets a sharded model reads at the same time.                                     |
 
@@ -424,6 +424,8 @@ const row = await Item.upsert(
 ### `delete(where)`
 
 Deletes every matching row and returns how many were removed. In a Table the rows below shift up inside the table's columns. In a plain tab the whole sheet row is removed.
+
+A Table is never emptied: Google cannot add rows to a Table that has only its header. When a delete would remove every row, the top row stays, with its values cleared and its formulas kept, so a formula row stays one. A Table that has only its header gets one empty row back on the next insert.
 
 ```ts
 const removed = await Item.delete({ status: "retired" }); // number
@@ -850,7 +852,7 @@ Most apps never need these.
 
 - **`db.apiFor(spreadsheetId)`** returns a `SheetsApi` with `listSheets`, `batchUpdate`, `getValues`, `updateValues`, `batchUpdateValues`, `appendValues`. It retries like the models do.
 - **Custom storage.** Implement the exported `Driver` interface (`init`, `read`, `append`, `update`, `remove`, plus `kind` and `dateFormat`) and pass it as `driver`. In `update`, a cell that is `undefined` must be left untouched (`RowUpdate`); `cellRuns(values)` splits a row into the runs to write. `TableDriver`, `SheetDriver` and `resolveDriver` are exported too.
-- **Own HTTP client.** `SheetsApiLike` is the small interface the drivers need. Pass it to `resolveDriver` if you want a different transport.
+- **Own HTTP client.** `SheetsApiLike` is the small interface the drivers need. Pass it to `resolveDriver` if you want a different transport. Its optional `formulaMask(range)` tells which cells hold a formula; without it, emptying a Table clears its kept row completely.
 
 ---
 

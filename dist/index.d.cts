@@ -55,6 +55,11 @@ interface SheetsApiLike {
         values: unknown[][];
     }[]): Promise<void>;
     appendValues(range: string, values: unknown[][]): Promise<void>;
+    /**
+     * Optional: which cells of a range hold a formula (true) rather than a value. Rendered values cannot
+     * tell `=1+1` from the text "=1+1". Used to keep formulas when a Table's last row is emptied.
+     */
+    formulaMask?(range: string): Promise<boolean[][]>;
 }
 type SheetsGetter = () => sheets_v4.Sheets;
 declare class SheetsApi implements SheetsApiLike {
@@ -75,6 +80,7 @@ declare class SheetsApi implements SheetsApiLike {
         range: string;
         values: unknown[][];
     }[]): Promise<void>;
+    formulaMask(range: string): Promise<boolean[][]>;
     appendValues(range: string, values: unknown[][]): Promise<void>;
 }
 
@@ -417,6 +423,7 @@ declare class TableDriver implements Driver {
     append(rows: Cell[][]): Promise<void>;
     update(rows: RowUpdate[]): Promise<void>;
     remove(rowNums: number[]): Promise<void>;
+    private clearKeepingFormulas;
 }
 
 interface SheetDriverConfig {

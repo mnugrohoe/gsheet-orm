@@ -52,6 +52,16 @@ function statusOf(err) {
   const s = err?.response?.status ?? err?.status ?? err?.code;
   return typeof s === "number" ? s : typeof s === "string" && /^\d+$/.test(s) ? Number(s) : void 0;
 }
+function retryDelay(status, err, attempt, baseDelayMs) {
+  const jitter = 0.75 + Math.random() * 0.5;
+  if (status === 429) {
+    const header = err?.response?.headers?.["retry-after"];
+    const seconds = Number(header);
+    if (header != null && Number.isFinite(seconds) && seconds >= 0) return seconds * 1e3;
+    return Math.min(3e4, baseDelayMs * 10 * 2 ** attempt) * jitter;
+  }
+  return baseDelayMs * 2 ** attempt * jitter;
+}
 function lazySheets(opts) {
   let api;
   return () => {
@@ -107,7 +117,7 @@ var SheetsApi = class {
         const status = statusOf(err);
         const network = ["ECONNRESET", "ETIMEDOUT", "EAI_AGAIN"].includes(err?.code);
         if (attempt < this.retries && (status && RETRYABLE.has(status) || network)) {
-          const delay = this.baseDelayMs * 2 ** attempt * (0.75 + Math.random() * 0.5);
+          const delay = retryDelay(status, err, attempt, this.baseDelayMs);
           await new Promise((res) => setTimeout(res, delay));
           continue;
         }
@@ -178,6 +188,18 @@ var SheetsApi = class {
         requestBody: { valueInputOption: "RAW", data }
       })
     );
+  }
+  async formulaMask(range) {
+    const res = await this.call(
+      () => this.api.spreadsheets.get({
+        spreadsheetId: this.spreadsheetId,
+        ranges: [range],
+        includeGridData: true,
+        fields: "sheets(data(rowData(values(userEnteredValue(formulaValue)))))"
+      })
+    );
+    const rows = res.data.sheets?.[0]?.data?.[0]?.rowData ?? [];
+    return rows.map((r) => (r.values ?? []).map((v) => v?.userEnteredValue?.formulaValue != null));
   }
   async appendValues(range, values) {
     await this.call(
@@ -571,8 +593,18 @@ var TableDriver = class {
     const meta = this.meta ?? await this.fetchMeta();
     const width = this.width(meta);
     const sheetId = meta.range.sheetId;
-    const r = meta.range;
-    const bodyRows = r.endRowIndex - r.startRowIndex - 1 - (meta.hasFooter ? 1 : 0);
+    let r = meta.range;
+    let bodyRows = r.endRowIndex - r.startRowIndex - 1 - (meta.hasFooter ? 1 : 0);
+    if (bodyRows === 0 && !meta.hasFooter) {
+      if (meta.gridRows !== void 0 && r.endRowIndex + 1 > meta.gridRows) {
+        await this.api.batchUpdate([addRowsRequest(sheetId, ROW_BUFFER)]);
+        meta.gridRows += ROW_BUFFER;
+      }
+      r = { ...r, endRowIndex: r.endRowIndex + 1 };
+      await this.api.batchUpdate([{ updateTable: { table: { tableId: meta.tableId, range: r }, fields: "range" } }]);
+      meta.range = r;
+      bodyRows = 1;
+    }
     if (bodyRows === 1) {
       const rowNum = r.startRowIndex + 2;
       const q = quoteSheet(meta.sheetTitle);
@@ -639,7 +671,15 @@ var TableDriver = class {
     if (!rowNums.length) return;
     const meta = this.meta ?? await this.fetchMeta();
     const r = meta.range;
-    const requests = [...rowNums].sort((a, b) => b - a).map((rowNum) => ({
+    let targets = [...new Set(rowNums)];
+    const top = r.startRowIndex + 2;
+    const bodyRows = r.endRowIndex - r.startRowIndex - 1 - (meta.hasFooter ? 1 : 0);
+    if (bodyRows > 0 && targets.length >= bodyRows && targets.includes(top)) {
+      targets = targets.filter((n) => n !== top);
+      await this.clearKeepingFormulas(meta, top);
+    }
+    if (!targets.length) return;
+    const requests = targets.sort((a, b) => b - a).map((rowNum) => ({
       deleteRange: {
         range: {
           sheetId: r.sheetId,
@@ -652,6 +692,23 @@ var TableDriver = class {
       }
     }));
     await this.api.batchUpdate(requests);
+  }
+  async clearKeepingFormulas(meta, rowNum) {
+    const r = meta.range;
+    const q = quoteSheet(meta.sheetTitle);
+    const width = this.width(meta);
+    const range = `${q}!${colLetter(r.startColumnIndex + 1)}${rowNum}:${colLetter(r.endColumnIndex)}${rowNum}`;
+    const mask = (await this.api.formulaMask?.(range))?.[0] ?? [];
+    const cells = Array.from({ length: width }, (_, i) => mask[i] ? void 0 : "");
+    await this.api.batchUpdateValues(
+      cellRuns(cells).map(({ start, cells: run }) => {
+        const from = r.startColumnIndex + start + 1;
+        return {
+          range: `${q}!${colLetter(from)}${rowNum}:${colLetter(from + run.length - 1)}${rowNum}`,
+          values: [run]
+        };
+      })
+    );
   }
 };
 

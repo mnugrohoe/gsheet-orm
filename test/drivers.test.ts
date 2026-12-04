@@ -157,9 +157,9 @@ describe("TableDriver", () => {
     const a = api();
     const d = new TableDriver(a, { tableName: "items", tabName: "Items Tab", existing: true });
     await d.init(cols, { migrate: true });
-    await d.remove([4, 6, 5]);
+    await d.remove([6, 5]); // two of the three body rows (4..6)
     const reqs = a.of("batchUpdate").at(-1)!.args[0] as any[];
-    expect(reqs.map((r) => r.deleteRange.range.startRowIndex)).toEqual([5, 4, 3]);
+    expect(reqs.map((r) => r.deleteRange.range.startRowIndex)).toEqual([5, 4]);
     expect(reqs[0].deleteRange.shiftDimension).toBe("ROWS");
     expect(reqs[0].deleteRange.range).toMatchObject({ sheetId: 7, startColumnIndex: 1, endColumnIndex: 4 });
   });
@@ -505,5 +505,46 @@ describe("TableDriver seed row and date columns (audit 2026-12)", () => {
       range: { startRowIndex: 1, startColumnIndex: 3, endColumnIndex: 4 },
       cell: { userEnteredFormat: { numberFormat: { type: "DATE_TIME" } } },
     });
+  });
+});
+
+describe("TableDriver after its last row was deleted (audit 2026-12)", () => {
+  it("gives a header-only table one empty row again, then fills it", async () => {
+    const a = new FakeApi([{ sheetId: 7, title: "Items Tab", tables: [tableMeta({ range: { sheetId: 7, startRowIndex: 2, endRowIndex: 3, startColumnIndex: 1, endColumnIndex: 4 } })] }]);
+    a.values["'Items Tab'!B3:D3"] = [["id", "name", "stock"]];
+    const d = new TableDriver(a, { tableName: "items", tabName: "Items Tab", existing: true });
+    await d.init(cols, { migrate: false });
+    await d.append([["x", "first", 1]]);
+    const [grow] = a.of("batchUpdate")[0]!.args[0] as any[];
+    expect(grow.updateTable).toEqual({
+      table: { tableId: "t1", range: { sheetId: 7, startRowIndex: 2, endRowIndex: 4, startColumnIndex: 1, endColumnIndex: 4 } },
+      fields: "range",
+    });
+    expect(a.of("batchUpdateValues")[0]!.args[0]).toEqual([{ range: "'Items Tab'!B4:D4", values: [["x", "first", 1]] }]);
+  });
+});
+
+describe("TableDriver never empties a table (audit 2026-12)", () => {
+  it("keeps the top row and clears only its non-formula cells", async () => {
+    const a = new FakeApi([{ sheetId: 7, title: "Items Tab", tables: [tableMeta()] }]) as FakeApi & { formulaMask: (r: string) => Promise<boolean[][]> };
+    a.formulaMask = async () => [[false, true, false]]; // the "name" column holds a formula
+    const d = new TableDriver(a, { tableName: "items", tabName: "Items Tab", existing: true });
+    await d.init(cols, { migrate: true });
+    await d.remove([4, 5, 6]);
+    expect(a.of("batchUpdateValues")[0]!.args[0]).toEqual([
+      { range: "'Items Tab'!B4:B4", values: [[""]] },
+      { range: "'Items Tab'!D4:D4", values: [[""]] },
+    ]);
+    const reqs = a.of("batchUpdate").at(-1)!.args[0] as any[];
+    expect(reqs.map((r) => r.deleteRange.range.startRowIndex)).toEqual([5, 4]);
+  });
+
+  it("clears the whole top row when the api cannot report formulas", async () => {
+    const a = new FakeApi([{ sheetId: 7, title: "Items Tab", tables: [tableMeta({ range: { sheetId: 7, startRowIndex: 2, endRowIndex: 4, startColumnIndex: 1, endColumnIndex: 4 } })] }]);
+    const d = new TableDriver(a, { tableName: "items", tabName: "Items Tab", existing: true });
+    await d.init(cols, { migrate: true });
+    await d.remove([4]);
+    expect(a.of("batchUpdateValues")[0]!.args[0]).toEqual([{ range: "'Items Tab'!B4:D4", values: [["", "", ""]] }]);
+    expect(a.of("batchUpdate").flatMap((c) => c.args[0] as any[]).some((r) => r.deleteRange)).toBe(false);
   });
 });
