@@ -207,8 +207,12 @@ export class Model<S extends Schema = Schema> {
     const ttl = this.opts.cache ? this.opts.cache.ttlMs : 0;
     if (!fresh && ttl && this.cache && Date.now() - this.cache.at < ttl) return this.cache.rows;
 
+    // A row counts when a cell outside the computed / formula columns has a value. Formulas alone do
+    // not make a row: a cleared formula row (or one whose formulas show "0") is not data, and must not
+    // be given an id.
+    const counts = this.header.map((col) => !this.fields[col]?.computed);
     const rows = (await this.driver!.read())
-      .filter((r) => r.values.some((v) => v !== "" && v != null && v !== false))
+      .filter((r) => r.values.some((v, i) => counts[i] !== false && v !== "" && v != null && v !== false))
       .map((r) => ({ rowNum: r.rowNum, row: this.toRow(r.values) }));
 
     // rows typed in by hand in Sheets have no id yet: assign one so they can be updated/deleted

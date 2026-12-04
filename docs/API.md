@@ -193,6 +193,7 @@ const Transaction = db.model("transaction", {
 - Unlike `computed`, the column is created (and added by `migrate`) like any other field.
 - How it is written: the rows are added first, then the library reads back where each new row landed (by id) and writes its formula cells with the spreadsheet's own parsing. That is one extra read and one extra write per `create`/`createMany`, and only for models with formula fields. Updates never touch formula cells.
 - The row returned by `create` has `null` in formula fields. Read the row again to get the computed values.
+- Formula and `computed` columns alone never make a row: a row counts only when another cell has a value, so a formula row (or a cleared one) is skipped and never given an id. Still, start formulas with a blank guard, `=IF({id}="";"";…)`, so such a row also looks empty in the sheet.
 
 ### Row id and timestamps
 

@@ -108,3 +108,20 @@ describe("TableDriver with formula cells", () => {
     expect(calls.at(-1)!.args).toEqual([[{ range: "'Items'!C4", values: [["=B4"]] }], "USER_ENTERED"]);
   });
 });
+
+describe("rows that hold only formula results", () => {
+  it("are not data and are never given an id", async () => {
+    const driver = new MemoryDriver({
+      header: ["id", "category_id", "amount", "category_name", "label"],
+      rows: [
+        ["", "", "", "", "0002"], // a cleared formula row whose formula still shows something
+        ["", "c9", 4, "", ""], // typed by hand: real data, healed
+      ],
+    });
+    const Tx = db.model("tx", schema, { driver });
+    const rows = await Tx.findMany();
+    expect(rows.map((r) => r.category_id)).toEqual(["c9"]);
+    expect(driver.rows[0]![0]).toBe(""); // no id written into the formula row
+    expect(driver.rows[1]![0]).toBeTruthy();
+  });
+});

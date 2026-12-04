@@ -41,7 +41,7 @@ const Transaction = db.model("transaction", {
 - Types: `string`, `number`, `boolean`, `date`, `json`. Empty cells read as `null`.
 - Options: `required`, `unique`, `default` (value or function), `enum` (string, use `as const`), `auto` (`"create"` or `"update"`, date only), `computed`.
 - `computed: true` for anything the sheet fills (formula, lookup). It is read only, typed `T | null`, never written, never added by `migrate`, and cannot be combined with `required`, `unique`, `default` or `auto`. Passing it to `create` or `update` throws `VALIDATION`.
-- `formula: '=XLOOKUP({category_id};category[id];category[name];"")'` makes the library write that formula into every row it adds (`{column}` = that column's cell in the same row, `{id}` = the id column). Same rules as `computed`, but the column is created like any other. Costs one extra read and write per create.
+- `formula: '=XLOOKUP({category_id};category[id];category[name];"")'` makes the library write that formula into every row it adds (`{column}` = that column's cell in the same row, `{id}` = the id column). Same rules as `computed`, but the column is created like any other. Costs one extra read and write per create. Start it with `=IF({id}="";"";…)` so a row without an id shows blanks.
 - `id` is reserved. Every row has `id: string`.
 
 ## Model options for a spreadsheet you already have

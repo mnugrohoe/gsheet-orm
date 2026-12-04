@@ -1046,7 +1046,8 @@ var Model = class {
     await this.sync();
     const ttl = this.opts.cache ? this.opts.cache.ttlMs : 0;
     if (!fresh && ttl && this.cache && Date.now() - this.cache.at < ttl) return this.cache.rows;
-    const rows = (await this.driver.read()).filter((r) => r.values.some((v) => v !== "" && v != null && v !== false)).map((r) => ({ rowNum: r.rowNum, row: this.toRow(r.values) }));
+    const counts = this.header.map((col) => !this.fields[col]?.computed);
+    const rows = (await this.driver.read()).filter((r) => r.values.some((v, i) => counts[i] !== false && v !== "" && v != null && v !== false)).map((r) => ({ rowNum: r.rowNum, row: this.toRow(r.values) }));
     if (this.opts.healIds ?? this.idColumn === "id") {
       const orphans = rows.filter((r) => !r.row.id);
       if (orphans.length) {
