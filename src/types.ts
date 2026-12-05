@@ -1,5 +1,20 @@
 import type { Driver } from "./drivers/driver.js";
 
+/** What `model.check()` found. Read-only: nothing in the spreadsheet is created or changed. */
+export interface StructureCheck {
+  model: string;
+  /** "table" or "sheet" where the model's data lives, null when neither exists yet. */
+  source: "table" | "sheet" | null;
+  /** Columns the model writes (the id column, plain and formula fields) that the header lacks. */
+  missing: string[];
+  /** Computed (sheet-owned) columns the header lacks: reads of them come back empty. */
+  missingComputed: string[];
+  /** Header columns the schema does not know. Kept and never touched by the model. */
+  extra: string[];
+  /** True when the storage exists and nothing is missing. */
+  ok: boolean;
+}
+
 export type FieldType = "string" | "number" | "boolean" | "date" | "json";
 
 export interface FieldDef {

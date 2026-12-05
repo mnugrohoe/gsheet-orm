@@ -238,6 +238,7 @@ Every method has a full description and examples in [docs/API.md](./docs/API.md)
 | `importMany(rows)`                             | `Row[]`, keeps id and timestamps | [importMany](./docs/API.md#importmanyrows)                        |
 | `join(other, options)`                         | joined rows                      | [Joins](./docs/API.md#joins)                                      |
 | `sync()`                                       | `void` (runs automatically)      | [model.source and sync](./docs/API.md#modelsource-and-modelsync) |
+| `check()`                                      | missing and extra columns, read-only | [model.check](./docs/API.md#modelcheck)                       |
 
 `where` accepts equality, operators (`eq ne gt gte lt lte in notIn contains startsWith endsWith`), or a predicate `(row) => boolean`. See [where](./docs/API.md#where).
 

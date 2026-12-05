@@ -103,4 +103,9 @@ export interface Driver {
   /** Writes only the given cells of each row. See `RowUpdate`. */
   update(rows: RowUpdate[]): Promise<void>;
   remove(rowNums: number[]): Promise<void>;
+  /**
+   * The header as it is now, without creating or changing anything; null when the Table or tab does
+   * not exist. Used by `model.check()`. Optional, so drivers written before 0.7.0 still compile.
+   */
+  currentHeader?(): Promise<string[] | null>;
 }

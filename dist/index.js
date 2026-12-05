@@ -309,6 +309,14 @@ var SheetDriver = class {
   get q() {
     return quoteSheet(this.cfg.tabName);
   }
+  async currentHeader() {
+    const sheets = await this.api.listSheets();
+    if (!sheets.some((s) => s.title === this.cfg.tabName)) return null;
+    const first = await this.api.getValues(`${this.q}!1:1`);
+    const header = (first[0] ?? []).map((c) => String(c ?? ""));
+    while (header.length && !header[header.length - 1]) header.pop();
+    return header;
+  }
   async init(columns, { migrate }) {
     const sheets = await this.api.listSheets();
     let tab = sheets.find((s) => s.title === this.cfg.tabName);
@@ -503,6 +511,16 @@ var TableDriver = class {
         ] : []
       )
     ]);
+  }
+  async currentHeader() {
+    let meta;
+    try {
+      meta = await this.fetchMeta();
+    } catch (e) {
+      if (e instanceof GSheetError && e.code === "SCHEMA") return null;
+      throw e;
+    }
+    return this.readHeader(meta);
   }
   async fetchMeta() {
     const sheets = await this.api.listSheets();
@@ -936,6 +954,47 @@ var Model = class {
   /** "table" or "sheet" once connected (after the first call or sync()). */
   get source() {
     return this.driver?.kind;
+  }
+  /**
+   * Compares the spreadsheet with the schema without writing anything: whether the Table or tab
+   * exists, and which columns are missing or extra. Use it to check a spreadsheet before pointing an
+   * app at it, or in a script that reports differences.
+   */
+  async check() {
+    const o = this.opts;
+    const expected = this.columns.map((c) => c.name);
+    const computed = this.computedFields.filter((k) => this.fields[k].formula === void 0);
+    const absent = { model: this.name, source: null, missing: expected, missingComputed: computed, extra: [], ok: false };
+    let driver = o.driver;
+    if (!driver) {
+      try {
+        driver = await resolveDriver(this.getApi(), {
+          name: this.name,
+          source: o.source ?? "auto",
+          table: o.table,
+          sheet: o.sheet,
+          create: false
+        });
+      } catch (e) {
+        if (e instanceof GSheetError && e.code === "SCHEMA") return absent;
+        throw e;
+      }
+    }
+    if (!driver.currentHeader) {
+      throw new GSheetError("CONFIG", `[${this.name}] this driver cannot be checked: it has no currentHeader()`);
+    }
+    const header = await driver.currentHeader();
+    if (header === null) return absent;
+    const known = /* @__PURE__ */ new Set([...expected, ...this.computedFields]);
+    const missing = expected.filter((c) => !header.includes(c));
+    return {
+      model: this.name,
+      source: driver.kind,
+      missing,
+      missingComputed: computed.filter((c) => !header.includes(c)),
+      extra: header.filter((c) => c && !known.has(c)),
+      ok: missing.length === 0
+    };
   }
   /** Connects, creates the tab/table if allowed and adds missing columns. Runs automatically. */
   sync() {
@@ -1399,6 +1458,10 @@ var ShardedModel = class {
   /** Connects every spreadsheet (creates missing tabs/tables, adds missing columns). */
   async sync() {
     await mapLimit(this.shards, this.limit, (s) => s.model.sync());
+  }
+  /** `model.check()` for every spreadsheet, read-only; each report names its shard. */
+  async check() {
+    return mapLimit(this.shards, this.limit, async (s) => ({ ...await s.model.check(), shard: s.label, spreadsheetId: s.spreadsheetId }));
   }
   /* ------------------------------ read ------------------------------ */
   async findMany(opts = {}) {

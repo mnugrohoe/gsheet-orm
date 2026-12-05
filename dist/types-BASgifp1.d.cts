@@ -49,8 +49,27 @@ interface Driver {
     /** Writes only the given cells of each row. See `RowUpdate`. */
     update(rows: RowUpdate[]): Promise<void>;
     remove(rowNums: number[]): Promise<void>;
+    /**
+     * The header as it is now, without creating or changing anything; null when the Table or tab does
+     * not exist. Used by `model.check()`. Optional, so drivers written before 0.7.0 still compile.
+     */
+    currentHeader?(): Promise<string[] | null>;
 }
 
+/** What `model.check()` found. Read-only: nothing in the spreadsheet is created or changed. */
+interface StructureCheck {
+    model: string;
+    /** "table" or "sheet" where the model's data lives, null when neither exists yet. */
+    source: "table" | "sheet" | null;
+    /** Columns the model writes (the id column, plain and formula fields) that the header lacks. */
+    missing: string[];
+    /** Computed (sheet-owned) columns the header lacks: reads of them come back empty. */
+    missingComputed: string[];
+    /** Header columns the schema does not know. Kept and never touched by the model. */
+    extra: string[];
+    /** True when the storage exists and nothing is missing. */
+    ok: boolean;
+}
 type FieldType = "string" | "number" | "boolean" | "date" | "json";
 interface FieldDef {
     type: FieldType;
@@ -205,4 +224,4 @@ interface ModelOptions {
     driver?: Driver;
 }
 
-export { type CreateInput as C, type Driver as D, type FindOptions as F, type InferRow as I, type ModelOptions as M, type OrderBy as O, type Row as R, type Schema as S, type UpdateInput as U, type Where as W, type DateFormat as a, type ColumnSpec as b, type RawRow as c, type Cell as d, type RowUpdate as e, type FieldDef as f, type FieldType as g, type FormulaCell as h, type Operator as i, type SystemFields as j, type WritableKeys as k, cellRuns as l, isFormula as m, renderFormula as r };
+export { type CreateInput as C, type Driver as D, type FindOptions as F, type InferRow as I, type ModelOptions as M, type OrderBy as O, type Row as R, type Schema as S, type UpdateInput as U, type Where as W, type StructureCheck as a, type DateFormat as b, type ColumnSpec as c, type RawRow as d, type Cell as e, type RowUpdate as f, type FieldDef as g, type FieldType as h, type FormulaCell as i, type Operator as j, type SystemFields as k, type WritableKeys as l, cellRuns as m, isFormula as n, renderFormula as r };

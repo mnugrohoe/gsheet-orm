@@ -10,6 +10,7 @@ import type {
   ModelOptions,
   Row,
   Schema,
+  StructureCheck,
   UpdateInput,
   Where,
 } from "./types.js";
@@ -240,6 +241,11 @@ export class ShardedModel<S extends Schema = Schema> {
   /** Connects every spreadsheet (creates missing tabs/tables, adds missing columns). */
   async sync(): Promise<void> {
     await mapLimit(this.shards, this.limit, (s) => s.model.sync());
+  }
+
+  /** `model.check()` for every spreadsheet, read-only; each report names its shard. */
+  async check(): Promise<(StructureCheck & { shard: string; spreadsheetId: string })[]> {
+    return mapLimit(this.shards, this.limit, async (s) => ({ ...(await s.model.check()), shard: s.label, spreadsheetId: s.spreadsheetId }));
   }
 
   /* ------------------------------ read ------------------------------ */

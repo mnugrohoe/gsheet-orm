@@ -28,6 +28,15 @@ export class SheetDriver implements Driver {
     return quoteSheet(this.cfg.tabName);
   }
 
+  async currentHeader(): Promise<string[] | null> {
+    const sheets = await this.api.listSheets();
+    if (!sheets.some((s) => s.title === this.cfg.tabName)) return null;
+    const first = await this.api.getValues(`${this.q}!1:1`);
+    const header = (first[0] ?? []).map((c) => String(c ?? ""));
+    while (header.length && !header[header.length - 1]) header.pop();
+    return header;
+  }
+
   async init(columns: ColumnSpec[], { migrate }: { migrate: boolean }): Promise<string[]> {
     const sheets = await this.api.listSheets();
     let tab = sheets.find((s) => s.title === this.cfg.tabName);

@@ -277,6 +277,24 @@ await Item.sync();
 console.log(Item.source); // "table" or "sheet"
 ```
 
+### `model.check()`
+
+Compares the spreadsheet with the schema and **writes nothing**: no tab, Table or column is created. Use it before pointing an app at a spreadsheet, or in a script that reports what `sync()` would add.
+
+```ts
+const report = await Item.check();
+// {
+//   model: "items",
+//   source: "table",            // "table" | "sheet" | null when neither exists yet
+//   missing: ["seenAt"],        // columns the model writes that the header lacks (sync() adds them)
+//   missingComputed: [],        // computed columns the header lacks: reads of them come back empty
+//   extra: ["notes"],           // header columns the schema does not know; never touched
+//   ok: false,                  // true when the storage exists and nothing is missing
+// }
+```
+
+A driver you wrote yourself needs `currentHeader()` for `check()`; without it `check()` throws a `CONFIG` error. The built-in drivers and `MemoryDriver` have it.
+
 ---
 
 ## Reading data
@@ -672,6 +690,10 @@ Orders.sources;
 // [{ label: "2022-23", source: "sheet" }, { label: "2024", source: "table" }, …]
 
 await Orders.sync(); // connect every spreadsheet now
+
+await Orders.check();
+// [{ shard: "2024", spreadsheetId: "…", source: "table", missing: [], missingComputed: [], extra: [], ok: true }, …]
+// model.check() for every spreadsheet, read-only
 ```
 
 Each spreadsheet resolves its own storage, so an old spreadsheet that is still a plain tab and a new one that uses a Table work together.

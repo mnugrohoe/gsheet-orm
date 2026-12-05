@@ -1,4 +1,4 @@
-import { D as Driver, a as DateFormat, b as ColumnSpec, c as RawRow, d as Cell, e as RowUpdate } from './types-CAFvfhN_.cjs';
+import { D as Driver, b as DateFormat, c as ColumnSpec, d as RawRow, e as Cell, f as RowUpdate } from './types-BASgifp1.cjs';
 
 /**
  * In-memory driver for unit-testing code that uses gsheet-orm without touching Google.
@@ -15,6 +15,7 @@ declare class MemoryDriver implements Driver {
         header?: string[];
         rows?: unknown[][];
     });
+    currentHeader(): Promise<string[] | null>;
     init(columns: ColumnSpec[], { migrate }: {
         migrate: boolean;
     }): Promise<string[]>;

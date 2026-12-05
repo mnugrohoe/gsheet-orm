@@ -28,6 +28,7 @@ export type {
   OrderBy,
   FindOptions,
   ModelOptions,
+  StructureCheck,
   SystemFields,
   WritableKeys,
 } from "./types.js";

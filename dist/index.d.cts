@@ -1,6 +1,6 @@
 import { sheets_v4 } from '@googleapis/sheets';
-import { W as Where, O as OrderBy, S as Schema, M as ModelOptions, F as FindOptions, R as Row, C as CreateInput, U as UpdateInput, D as Driver, a as DateFormat, b as ColumnSpec, c as RawRow, d as Cell, e as RowUpdate } from './types-CAFvfhN_.cjs';
-export { f as FieldDef, g as FieldType, h as FormulaCell, I as InferRow, i as Operator, j as SystemFields, k as WritableKeys, l as cellRuns, m as isFormula, r as renderFormula } from './types-CAFvfhN_.cjs';
+import { W as Where, O as OrderBy, S as Schema, M as ModelOptions, a as StructureCheck, F as FindOptions, R as Row, C as CreateInput, U as UpdateInput, D as Driver, b as DateFormat, c as ColumnSpec, d as RawRow, e as Cell, f as RowUpdate } from './types-BASgifp1.cjs';
+export { g as FieldDef, h as FieldType, i as FormulaCell, I as InferRow, j as Operator, k as SystemFields, l as WritableKeys, m as cellRuns, n as isFormula, r as renderFormula } from './types-BASgifp1.cjs';
 
 interface ClientOptions {
     /** Default spreadsheet. Optional when every model passes its own (or uses shards). */
@@ -146,6 +146,12 @@ declare class Model<S extends Schema = Schema> {
     private newId;
     /** "table" or "sheet" once connected (after the first call or sync()). */
     get source(): "table" | "sheet" | undefined;
+    /**
+     * Compares the spreadsheet with the schema without writing anything: whether the Table or tab
+     * exists, and which columns are missing or extra. Use it to check a spreadsheet before pointing an
+     * app at it, or in a script that reports differences.
+     */
+    check(): Promise<StructureCheck>;
     /** Connects, creates the tab/table if allowed and adds missing columns. Runs automatically. */
     sync(): Promise<void>;
     private init;
@@ -290,6 +296,11 @@ declare class ShardedModel<S extends Schema = Schema> {
     }[];
     /** Connects every spreadsheet (creates missing tabs/tables, adds missing columns). */
     sync(): Promise<void>;
+    /** `model.check()` for every spreadsheet, read-only; each report names its shard. */
+    check(): Promise<(StructureCheck & {
+        shard: string;
+        spreadsheetId: string;
+    })[]>;
     findMany(opts?: FindOptions<Row<S>>): Promise<Row<S>[]>;
     findFirst(where?: Where<Row<S>>): Promise<Row<S> | null>;
     /** Scans newest to oldest. Pass a partition value as `hint` to read a single spreadsheet. */
@@ -422,6 +433,7 @@ declare class TableDriver implements Driver {
         migrate: boolean;
     }): Promise<string[]>;
     private createTable;
+    currentHeader(): Promise<string[] | null>;
     private fetchMeta;
     private readHeader;
     /**
@@ -456,6 +468,7 @@ declare class SheetDriver implements Driver {
     private width;
     constructor(api: SheetsApiLike, cfg: SheetDriverConfig);
     private get q();
+    currentHeader(): Promise<string[] | null>;
     init(columns: ColumnSpec[], { migrate }: {
         migrate: boolean;
     }): Promise<string[]>;
@@ -465,4 +478,4 @@ declare class SheetDriver implements Driver {
     remove(rowNums: number[]): Promise<void>;
 }
 
-export { Cell, type ClientOptions, ColumnSpec, CreateInput, DateFormat, Driver, type ErrorCode, FindOptions, type FindPageOptions, GSheetDB, type GSheetDBOptions, GSheetError, type JoinOptions, type JoinType, type Joined, Model, ModelOptions, OrderBy, type Page, type PartitionedModelOptions, type Queryable, RawRow, Row, RowUpdate, Schema, type ShardDef, ShardedModel, type ShardedOptions, SheetDriver, type SheetMeta, SheetsApi, type SheetsApiLike, TableDriver, type TableMeta, UpdateInput, Where, join, resolveDriver };
+export { Cell, type ClientOptions, ColumnSpec, CreateInput, DateFormat, Driver, type ErrorCode, FindOptions, type FindPageOptions, GSheetDB, type GSheetDBOptions, GSheetError, type JoinOptions, type JoinType, type Joined, Model, ModelOptions, OrderBy, type Page, type PartitionedModelOptions, type Queryable, RawRow, Row, RowUpdate, Schema, type ShardDef, ShardedModel, type ShardedOptions, SheetDriver, type SheetMeta, SheetsApi, type SheetsApiLike, StructureCheck, TableDriver, type TableMeta, UpdateInput, Where, join, resolveDriver };

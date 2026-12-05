@@ -10,6 +10,9 @@ var MemoryDriver = class {
     this.header = opts.header ?? [];
     this.rows = opts.rows ?? [];
   }
+  async currentHeader() {
+    return [...this.header];
+  }
   async init(columns, { migrate }) {
     const missing = columns.map((c) => c.name).filter((n) => !this.header.includes(n));
     if (missing.length && migrate) this.header = [...this.header, ...missing];

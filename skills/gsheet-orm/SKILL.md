@@ -101,7 +101,7 @@ Use `MemoryDriver` so tests never touch Google. `header` and `rows` seed hand-ma
 ## Common mistakes
 
 - Declaring the `idColumn` header as a field too.
-- Leaving `create` and `migrate` on for a sheet people edit: the library may add tabs or columns.
+- Leaving `create` and `migrate` on for a sheet people edit: the library may add tabs or columns. Run `await model.check()` first: it reports missing and extra columns (per shard on a sharded model) and writes nothing.
 - Writing a formula column instead of marking it `computed` or giving it a `formula`.
 - Writing `formula` with the wrong argument separator: use the spreadsheet locale's (`;` or `,`), else the cell shows `#ERROR!`.
 - Calling it from client components or exposing the service account key.

@@ -31,6 +31,10 @@ export class MemoryDriver implements Driver {
     this.rows = opts.rows ?? [];
   }
 
+  async currentHeader(): Promise<string[] | null> {
+    return [...this.header];
+  }
+
   async init(
     columns: ColumnSpec[],
     { migrate }: { migrate: boolean },

@@ -154,6 +154,17 @@ export class TableDriver implements Driver {
     ]);
   }
 
+  async currentHeader(): Promise<string[] | null> {
+    let meta: TableMeta;
+    try {
+      meta = await this.fetchMeta();
+    } catch (e) {
+      if (e instanceof GSheetError && e.code === "SCHEMA") return null;
+      throw e;
+    }
+    return this.readHeader(meta);
+  }
+
   private async fetchMeta(): Promise<TableMeta> {
     const sheets = await this.api.listSheets();
     for (const s of sheets) {
