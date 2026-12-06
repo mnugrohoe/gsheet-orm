@@ -84,6 +84,15 @@ describe("docs: writing", () => {
     expect((await Item.findById("legacy-1"))!.createdAt.toISOString()).toBe("2020-05-01T00:00:00.000Z");
   });
 
+  it("saveMany", async () => {
+    await Item.importMany([{ id: "a-1", sku: "A-001", name: "Oil filter", stock: 1 }]);
+    const saved = await Item.saveMany([
+      { id: "a-1", stock: 4 },
+      { id: "b-2", sku: "B-002", name: "Air filter" },
+    ]);
+    expect(saved.map((r) => [r.id, r.name, r.stock])).toEqual([["a-1", "Oil filter", 4], ["b-2", "Air filter", 0]]);
+  });
+
   it("errors are GSheetError with a code", async () => {
     await Item.create({ sku: "A-001", name: "x" });
     let code = "";

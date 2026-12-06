@@ -16,6 +16,7 @@ import type {
   Row,
   Schema,
   StructureCheck,
+  SaveInput,
   UpdateInput,
   Where,
 } from "./types.js";
@@ -498,33 +499,86 @@ export class Model<S extends Schema = Schema> {
     return this.applyUpdate(all, targets, patch);
   }
 
-  private async applyUpdate(all: Loaded<S>[], targets: Loaded<S>[], patch: Rec): Promise<Row<S>[]> {
-    const clean: Rec = {};
-    for (const [key, v] of Object.entries(patch)) {
-      if (v === undefined) continue;
-      const def = this.fields[key]!;
-      clean[key] = this.normalize(key, def, v);
-      this.requireValue(key, def, clean[key]);
-    }
+  private applyUpdate(all: Loaded<S>[], targets: Loaded<S>[], patch: Rec): Promise<Row<S>[]> {
+    return this.applyPatches(all, targets.map((target) => ({ target, patch })));
+  }
 
+  /** Each target row gets its own patch, in one write. A given `auto` date wins over "now". */
+  private async applyPatches(all: Loaded<S>[], items: { target: Loaded<S>; patch: Rec }[]): Promise<Row<S>[]> {
     const now = new Date();
-    const keys = new Set(Object.keys(clean));
-    for (const k of this.autoFields) if (this.fields[k]!.auto === "update") keys.add(k);
-    const next = targets.map((t) => {
-      const rec: Rec = { ...(t.row as Rec), ...clean };
-      for (const k of this.autoFields) {
-        if (this.fields[k]!.auto === "update" && !(k in clean)) rec[k] = now;
+    const touched = new Set<string>();
+    const next = items.map(({ target, patch }) => {
+      const clean: Rec = {};
+      for (const [key, v] of Object.entries(patch)) {
+        if (v === undefined) continue;
+        const def = this.fields[key]!;
+        clean[key] = this.normalize(key, def, v);
+        this.requireValue(key, def, clean[key]);
+        touched.add(key);
       }
-      return { rowNum: t.rowNum, rec };
+      const keys = new Set(Object.keys(clean));
+      const rec: Rec = { ...(target.row as Rec), ...clean };
+      for (const k of this.autoFields) {
+        if (this.fields[k]!.auto !== "update") continue;
+        keys.add(k);
+        if (!(k in clean)) rec[k] = now;
+      }
+      return { rowNum: target.rowNum, rec, keys };
     });
 
-    const touchedUnique = Object.keys(clean).filter((k) => this.fields[k]!.unique);
+    const touchedUnique = [...touched].filter((k) => this.fields[k]!.unique);
     if (touchedUnique.length) this.assertUnique(next.map((n) => n.rec), all, false, touchedUnique);
 
     // partial write: only the changed fields and the "update" timestamps
-    await this.driver!.update(next.map((n) => ({ rowNum: n.rowNum, values: this.toPatch(n.rec, keys) })));
+    await this.driver!.update(next.map((n) => ({ rowNum: n.rowNum, values: this.toPatch(n.rec, n.keys) })));
     this.invalidate();
     return next.map((n) => n.rec as unknown as Row<S>);
+  }
+
+  /**
+   * Writes many rows by id after one read: a row whose id is in the sheet gets the fields given (its
+   * other cells stay as they are), a new id is added as a row. Values given for `auto` dates are kept,
+   * so copying rows from another store keeps their timestamps. Returns the rows in the order given.
+   */
+  async saveMany(rows: SaveInput<S>[]): Promise<Row<S>[]> {
+    return (await this.saveSplit(rows)).rows;
+  }
+
+  /** `saveMany`, also telling which ids were added. Used by sharded models to move rows. @internal */
+  async saveSplit(rows: SaveInput<S>[]): Promise<{ rows: Row<S>[]; created: Set<string> }> {
+    if (!rows.length) return { rows: [], created: new Set() };
+    await this.sync();
+    const seen = new Set<string>();
+    for (const input of rows as Rec[]) {
+      this.assertKnown(input, true);
+      this.requireId(input.id);
+      if (seen.has(input.id as string)) {
+        throw new GSheetError("VALIDATION", `[${this.name}] id "${String(input.id)}" appears twice in saveMany`);
+      }
+      seen.add(input.id as string);
+    }
+
+    const all = await this.load(true);
+    const byId = new Map(all.map((l) => [l.row.id, l]));
+    const updates: { target: Loaded<S>; patch: Rec }[] = [];
+    const inserts: Rec[] = [];
+    for (const input of rows as Rec[]) {
+      const target = byId.get(input.id as string);
+      if (!target) {
+        inserts.push(input);
+        continue;
+      }
+      const { id: _id, ...patch } = input;
+      updates.push({ target, patch });
+    }
+
+    const out = new Map<string, Row<S>>();
+    if (updates.length) for (const row of await this.applyPatches(all, updates)) out.set(row.id, row);
+    if (inserts.length) for (const row of await this.insert(inserts as CreateInput<S>[])) out.set(row.id, row);
+    return {
+      rows: (rows as Rec[]).map((input) => out.get(input.id as string)!),
+      created: new Set(inserts.map((input) => input.id as string)),
+    };
   }
 
   private requireId(id: unknown) {

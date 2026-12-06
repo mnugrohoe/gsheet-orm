@@ -236,6 +236,7 @@ Every method has a full description and examples in [docs/API.md](./docs/API.md)
 | `update(where, data)` / `updateById(id, data)` | `Row[]` / `Row \| null`          | [update](./docs/API.md#updatewhere-data)                          |
 | `upsert(where, data)`                          | `Row`                            | [upsert](./docs/API.md#upsertwhere-data)                          |
 | `delete(where)` / `deleteById(id)`             | `number` / `boolean`             | [delete](./docs/API.md#deletewhere)                               |
+| `saveMany(rows)`                               | `Row[]`, updates by id or adds   | [saveMany](./docs/API.md#savemanyrows)                            |
 | `importMany(rows)`                             | `Row[]`, keeps id and timestamps | [importMany](./docs/API.md#importmanyrows)                        |
 | `join(other, options)`                         | joined rows                      | [Joins](./docs/API.md#joins)                                      |
 | `sync()`                                       | `void` (runs automatically)      | [model.source and sync](./docs/API.md#modelsource-and-modelsync) |

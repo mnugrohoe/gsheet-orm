@@ -21,6 +21,7 @@ export type {
   Schema,
   Row,
   CreateInput,
+  SaveInput,
   UpdateInput,
   InferRow,
   Where,

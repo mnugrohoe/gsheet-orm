@@ -171,6 +171,10 @@ type CreateInput<S extends Schema> = {
 type UpdateInput<S extends Schema> = {
     -readonly [K in WritableKeys<S>]?: ValueOf<S[K]>;
 };
+/** A row for `saveMany`: its `id`, and the fields to write. A new id must also carry the required fields. */
+type SaveInput<S extends Schema> = {
+    id: string;
+} & UpdateInput<S>;
 type InferRow<M> = M extends {
     readonly __schema?: infer S extends Schema;
 } ? Row<S> : never;
@@ -250,4 +254,4 @@ interface ModelOptions {
     driver?: Driver;
 }
 
-export { type CreateInput as C, type Driver as D, type FindOptions as F, type InferRow as I, type ModelOptions as M, type OrderBy as O, type Row as R, type Schema as S, type UpdateInput as U, type Where as W, type StructureCheck as a, type DateFormat as b, type ColumnSpec as c, type RawRow as d, type Cell as e, type RowUpdate as f, type FieldDef as g, type FieldType as h, type FormulaCell as i, type Operator as j, type SystemFields as k, type WritableKeys as l, cellRuns as m, isFormula as n, renderFormula as r };
+export { type CreateInput as C, type Driver as D, type FindOptions as F, type InferRow as I, type ModelOptions as M, type OrderBy as O, type Row as R, type Schema as S, type UpdateInput as U, type Where as W, type StructureCheck as a, type SaveInput as b, type DateFormat as c, type ColumnSpec as d, type RawRow as e, type Cell as f, type RowUpdate as g, type FieldDef as h, type FieldType as i, type FormulaCell as j, type Operator as k, type SystemFields as l, type WritableKeys as m, cellRuns as n, isFormula as o, renderFormula as r };

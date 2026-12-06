@@ -1,6 +1,6 @@
 import { sheets_v4 } from '@googleapis/sheets';
-import { W as Where, O as OrderBy, S as Schema, M as ModelOptions, a as StructureCheck, F as FindOptions, R as Row, C as CreateInput, U as UpdateInput, D as Driver, b as DateFormat, c as ColumnSpec, d as RawRow, e as Cell, f as RowUpdate } from './types-MfBKjHzx.js';
-export { g as FieldDef, h as FieldType, i as FormulaCell, I as InferRow, j as Operator, k as SystemFields, l as WritableKeys, m as cellRuns, n as isFormula, r as renderFormula } from './types-MfBKjHzx.js';
+import { W as Where, O as OrderBy, S as Schema, M as ModelOptions, a as StructureCheck, F as FindOptions, R as Row, C as CreateInput, U as UpdateInput, b as SaveInput, D as Driver, c as DateFormat, d as ColumnSpec, e as RawRow, f as Cell, g as RowUpdate } from './types-BK6pNUW2.js';
+export { h as FieldDef, i as FieldType, j as FormulaCell, I as InferRow, k as Operator, l as SystemFields, m as WritableKeys, n as cellRuns, o as isFormula, r as renderFormula } from './types-BK6pNUW2.js';
 
 interface ClientOptions {
     /** Default spreadsheet. Optional when every model passes its own (or uses shards). */
@@ -297,6 +297,19 @@ declare class Model<S extends Schema = Schema> {
     private writeFormulas;
     update(where: Where<Row<S>>, data: UpdateInput<S>): Promise<Row<S>[]>;
     private applyUpdate;
+    /** Each target row gets its own patch, in one write. A given `auto` date wins over "now". */
+    private applyPatches;
+    /**
+     * Writes many rows by id after one read: a row whose id is in the sheet gets the fields given (its
+     * other cells stay as they are), a new id is added as a row. Values given for `auto` dates are kept,
+     * so copying rows from another store keeps their timestamps. Returns the rows in the order given.
+     */
+    saveMany(rows: SaveInput<S>[]): Promise<Row<S>[]>;
+    /** `saveMany`, also telling which ids were added. Used by sharded models to move rows. @internal */
+    saveSplit(rows: SaveInput<S>[]): Promise<{
+        rows: Row<S>[];
+        created: Set<string>;
+    }>;
     private requireId;
     updateById(id: string, data: UpdateInput<S>): Promise<Row<S> | null>;
     /** Updates the first match, or creates a new row when nothing matches. */
@@ -446,6 +459,16 @@ declare class ShardedModel<S extends Schema = Schema> {
      * leaves a duplicate rather than losing data.
      */
     private updateIn;
+    /**
+     * `saveMany` routed by the partition field: each row is written to the spreadsheet that owns its value,
+     * updated there when its id is found, added otherwise. A row added to a spreadsheet may still sit in the
+     * one that owned its old value; that copy is deleted after the write, so a failure leaves a duplicate,
+     * not a loss. `previous` names, by id, the partition value a row had before (`null`: the row is new),
+     * so only that spreadsheet is searched; rows it does not name are looked for in every other one.
+     */
+    saveMany(rows: SaveInput<S>[], opts?: {
+        previous?: Record<string, unknown>;
+    }): Promise<Row<S>[]>;
     upsert(where: Where<Row<S>>, data: CreateInput<S>): Promise<Row<S>>;
     delete(where: Where<Row<S>>): Promise<number>;
     deleteById(id: string, hint?: unknown): Promise<boolean>;
@@ -592,4 +615,4 @@ declare class SheetDriver implements Driver {
     remove(rowNums: number[]): Promise<void>;
 }
 
-export { Cell, type ClientOptions, ColumnSpec, type CopySheetsOptions, type CopySheetsResult, CreateInput, DateFormat, Driver, type ErrorCode, FindOptions, type FindPageOptions, GSheetDB, type GSheetDBOptions, GSheetError, type JoinOptions, type JoinType, type Joined, Model, ModelOptions, OrderBy, type Page, type PartitionedModelOptions, type Queryable, RawRow, Row, RowUpdate, Schema, type ShardDef, ShardedModel, type ShardedOptions, SheetDriver, type SheetMeta, SheetsApi, type SheetsApiLike, StructureCheck, TableDriver, type TableMeta, UpdateInput, Where, join, resolveDriver };
+export { Cell, type ClientOptions, ColumnSpec, type CopySheetsOptions, type CopySheetsResult, CreateInput, DateFormat, Driver, type ErrorCode, FindOptions, type FindPageOptions, GSheetDB, type GSheetDBOptions, GSheetError, type JoinOptions, type JoinType, type Joined, Model, ModelOptions, OrderBy, type Page, type PartitionedModelOptions, type Queryable, RawRow, Row, RowUpdate, SaveInput, Schema, type ShardDef, ShardedModel, type ShardedOptions, SheetDriver, type SheetMeta, SheetsApi, type SheetsApiLike, StructureCheck, TableDriver, type TableMeta, UpdateInput, Where, join, resolveDriver };

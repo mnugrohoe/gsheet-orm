@@ -1573,29 +1573,78 @@ var Model = class {
     if (!targets.length) return [];
     return this.applyUpdate(all, targets, patch);
   }
-  async applyUpdate(all, targets, patch) {
-    const clean = {};
-    for (const [key, v] of Object.entries(patch)) {
-      if (v === void 0) continue;
-      const def = this.fields[key];
-      clean[key] = this.normalize(key, def, v);
-      this.requireValue(key, def, clean[key]);
-    }
+  applyUpdate(all, targets, patch) {
+    return this.applyPatches(all, targets.map((target) => ({ target, patch })));
+  }
+  /** Each target row gets its own patch, in one write. A given `auto` date wins over "now". */
+  async applyPatches(all, items) {
     const now = /* @__PURE__ */ new Date();
-    const keys = new Set(Object.keys(clean));
-    for (const k of this.autoFields) if (this.fields[k].auto === "update") keys.add(k);
-    const next = targets.map((t) => {
-      const rec = { ...t.row, ...clean };
-      for (const k of this.autoFields) {
-        if (this.fields[k].auto === "update" && !(k in clean)) rec[k] = now;
+    const touched = /* @__PURE__ */ new Set();
+    const next = items.map(({ target, patch }) => {
+      const clean = {};
+      for (const [key, v] of Object.entries(patch)) {
+        if (v === void 0) continue;
+        const def = this.fields[key];
+        clean[key] = this.normalize(key, def, v);
+        this.requireValue(key, def, clean[key]);
+        touched.add(key);
       }
-      return { rowNum: t.rowNum, rec };
+      const keys = new Set(Object.keys(clean));
+      const rec = { ...target.row, ...clean };
+      for (const k of this.autoFields) {
+        if (this.fields[k].auto !== "update") continue;
+        keys.add(k);
+        if (!(k in clean)) rec[k] = now;
+      }
+      return { rowNum: target.rowNum, rec, keys };
     });
-    const touchedUnique = Object.keys(clean).filter((k) => this.fields[k].unique);
+    const touchedUnique = [...touched].filter((k) => this.fields[k].unique);
     if (touchedUnique.length) this.assertUnique(next.map((n) => n.rec), all, false, touchedUnique);
-    await this.driver.update(next.map((n) => ({ rowNum: n.rowNum, values: this.toPatch(n.rec, keys) })));
+    await this.driver.update(next.map((n) => ({ rowNum: n.rowNum, values: this.toPatch(n.rec, n.keys) })));
     this.invalidate();
     return next.map((n) => n.rec);
+  }
+  /**
+   * Writes many rows by id after one read: a row whose id is in the sheet gets the fields given (its
+   * other cells stay as they are), a new id is added as a row. Values given for `auto` dates are kept,
+   * so copying rows from another store keeps their timestamps. Returns the rows in the order given.
+   */
+  async saveMany(rows) {
+    return (await this.saveSplit(rows)).rows;
+  }
+  /** `saveMany`, also telling which ids were added. Used by sharded models to move rows. @internal */
+  async saveSplit(rows) {
+    if (!rows.length) return { rows: [], created: /* @__PURE__ */ new Set() };
+    await this.sync();
+    const seen = /* @__PURE__ */ new Set();
+    for (const input of rows) {
+      this.assertKnown(input, true);
+      this.requireId(input.id);
+      if (seen.has(input.id)) {
+        throw new GSheetError("VALIDATION", `[${this.name}] id "${String(input.id)}" appears twice in saveMany`);
+      }
+      seen.add(input.id);
+    }
+    const all = await this.load(true);
+    const byId = new Map(all.map((l) => [l.row.id, l]));
+    const updates = [];
+    const inserts = [];
+    for (const input of rows) {
+      const target = byId.get(input.id);
+      if (!target) {
+        inserts.push(input);
+        continue;
+      }
+      const { id: _id, ...patch } = input;
+      updates.push({ target, patch });
+    }
+    const out = /* @__PURE__ */ new Map();
+    if (updates.length) for (const row of await this.applyPatches(all, updates)) out.set(row.id, row);
+    if (inserts.length) for (const row of await this.insert(inserts)) out.set(row.id, row);
+    return {
+      rows: rows.map((input) => out.get(input.id)),
+      created: new Set(inserts.map((input) => input.id))
+    };
   }
   requireId(id) {
     if (id === null || id === void 0 || id === "") {
@@ -1998,6 +2047,44 @@ var ShardedModel = class {
       results.push(...moved);
     }
     return results;
+  }
+  /**
+   * `saveMany` routed by the partition field: each row is written to the spreadsheet that owns its value,
+   * updated there when its id is found, added otherwise. A row added to a spreadsheet may still sit in the
+   * one that owned its old value; that copy is deleted after the write, so a failure leaves a duplicate,
+   * not a loss. `previous` names, by id, the partition value a row had before (`null`: the row is new),
+   * so only that spreadsheet is searched; rows it does not name are looked for in every other one.
+   */
+  async saveMany(rows, opts = {}) {
+    if (!rows.length) return [];
+    const groups = /* @__PURE__ */ new Map();
+    for (const row of rows) {
+      const value = row[this.field];
+      if (value === void 0 || value === null) {
+        throw new GSheetError("VALIDATION", `[${this.name}] saveMany needs "${this.field}" on every row to route it`);
+      }
+      const shard = this.shardFor(value);
+      groups.set(shard, [...groups.get(shard) ?? [], row]);
+    }
+    const saved = /* @__PURE__ */ new Map();
+    const stale = /* @__PURE__ */ new Map();
+    for (const [shard, list] of groups) {
+      const result = await shard.model.saveSplit(list);
+      for (const row of result.rows) saved.set(row.id, row);
+      for (const id of result.created) {
+        const before = opts.previous && id in opts.previous ? opts.previous[id] : void 0;
+        if (before === null) continue;
+        const candidates = before === void 0 ? this.shards : [this.shardFor(before)];
+        for (const other of candidates) {
+          if (other === shard) continue;
+          stale.set(other, (stale.get(other) ?? /* @__PURE__ */ new Set()).add(id));
+        }
+      }
+    }
+    for (const [shard, ids] of stale) {
+      await shard.model.delete(((row) => ids.has(row.id)));
+    }
+    return rows.map((row) => saved.get(row.id));
   }
   async upsert(where, data) {
     for (const shard of this.pick(where)) {

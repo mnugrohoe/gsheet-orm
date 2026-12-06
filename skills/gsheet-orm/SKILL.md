@@ -75,12 +75,13 @@ await Transaction.findById(id);
 await Transaction.create({ date: new Date(), amount: 25_000, kind: "expense" });
 await Transaction.updateById(id, { amount: 30_000 });
 await Transaction.deleteById(id);
+await Transaction.saveMany([{ id, amount: 30_000 }, { id: newId, date, amount: 5_000, kind: "expense" }]); // by id: update or add, one read
 ```
 
 - Updates are partial: only the cells you pass (plus `auto: "update"` dates) are written. Formulas, computed columns, columns outside the schema and hand edits to other fields survive.
 - Id healing writes only the id cell and empty `auto` dates of rows typed in by hand.
 - Values are written raw: `"=1+1"` is stored as text, never run.
-- Every update or delete reads first, so it costs at least two API calls. Mind the quota (about 60 reads per minute per user); use `cache` for read-heavy pages and `{ fresh: true }` when a read must skip it.
+- Every update or delete reads first, so it costs at least two API calls. To write many rows with different values, use `saveMany` (one read for the batch; given `auto` dates are kept), not `updateById` in a loop. Mind the quota (about 60 reads per minute per user); use `cache` for read-heavy pages and `{ fresh: true }` when a read must skip it.
 - A Table is never emptied by `delete`: the last row is cleared and keeps its formulas. A 429 quota error is retried for about a minute.
 - No transactions or locks. Two writers can race; `unique` is checked against the last read only.
 - A Sheets Table copies formulas only into rows added empty, so a `computed` column of an app row stays `null`. To get formulas in app rows, define them with `formula`.

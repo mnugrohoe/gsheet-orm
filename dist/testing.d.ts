@@ -1,4 +1,4 @@
-import { D as Driver, b as DateFormat, c as ColumnSpec, d as RawRow, e as Cell, f as RowUpdate } from './types-MfBKjHzx.js';
+import { D as Driver, c as DateFormat, d as ColumnSpec, e as RawRow, f as Cell, g as RowUpdate } from './types-BK6pNUW2.js';
 
 /**
  * In-memory driver for unit-testing code that uses gsheet-orm without touching Google.

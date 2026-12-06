@@ -11,6 +11,7 @@ import type {
   Row,
   Schema,
   StructureCheck,
+  SaveInput,
   UpdateInput,
   Where,
 } from "./types.js";
@@ -494,6 +495,46 @@ export class ShardedModel<S extends Schema = Schema> {
       results.push(...moved);
     }
     return results;
+  }
+
+  /**
+   * `saveMany` routed by the partition field: each row is written to the spreadsheet that owns its value,
+   * updated there when its id is found, added otherwise. A row added to a spreadsheet may still sit in the
+   * one that owned its old value; that copy is deleted after the write, so a failure leaves a duplicate,
+   * not a loss. `previous` names, by id, the partition value a row had before (`null`: the row is new),
+   * so only that spreadsheet is searched; rows it does not name are looked for in every other one.
+   */
+  async saveMany(rows: SaveInput<S>[], opts: { previous?: Record<string, unknown> } = {}): Promise<Row<S>[]> {
+    if (!rows.length) return [];
+    const groups = new Map<Shard<S>, SaveInput<S>[]>();
+    for (const row of rows) {
+      const value = (row as Record<string, unknown>)[this.field];
+      if (value === undefined || value === null) {
+        throw new GSheetError("VALIDATION", `[${this.name}] saveMany needs "${this.field}" on every row to route it`);
+      }
+      const shard = this.shardFor(value);
+      groups.set(shard, [...(groups.get(shard) ?? []), row]);
+    }
+
+    const saved = new Map<string, Row<S>>();
+    const stale = new Map<Shard<S>, Set<string>>();
+    for (const [shard, list] of groups) {
+      const result = await shard.model.saveSplit(list);
+      for (const row of result.rows) saved.set(row.id, row);
+      for (const id of result.created) {
+        const before = opts.previous && id in opts.previous ? opts.previous[id] : undefined;
+        if (before === null) continue;
+        const candidates = before === undefined ? this.shards : [this.shardFor(before)];
+        for (const other of candidates) {
+          if (other === shard) continue;
+          stale.set(other, (stale.get(other) ?? new Set()).add(id));
+        }
+      }
+    }
+    for (const [shard, ids] of stale) {
+      await shard.model.delete(((row: Row<S>) => ids.has(row.id)) as Where<Row<S>>);
+    }
+    return rows.map((row) => saved.get(row.id)!);
   }
 
   async upsert(where: Where<Row<S>>, data: CreateInput<S>): Promise<Row<S>> {

@@ -100,6 +100,9 @@ export type CreateInput<S extends Schema> = { id?: string } & {
 
 export type UpdateInput<S extends Schema> = { -readonly [K in WritableKeys<S>]?: ValueOf<S[K]> };
 
+/** A row for `saveMany`: its `id`, and the fields to write. A new id must also carry the required fields. */
+export type SaveInput<S extends Schema> = { id: string } & UpdateInput<S>;
+
 export type InferRow<M> = M extends { readonly __schema?: infer S extends Schema } ? Row<S> : never;
 
 export type Operator<T> = {

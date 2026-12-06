@@ -519,6 +519,19 @@ const row = await Item.upsert(
 );
 ```
 
+### `saveMany(rows)`
+
+Writes many rows by `id` after one read of the sheet. A row whose `id` is in the sheet gets the fields you pass and keeps its other cells; a new `id` is added as a row (it needs the required fields). Values you pass for `auto` dates are kept, so rows copied from another store keep their timestamps; an `auto: "update"` field you leave out is stamped now. Returns the rows in the order given. Use it to keep a sheet in step with a database: one call per batch instead of one `updateById` (a read and a write) per row.
+
+```ts
+const saved = await Item.saveMany([
+  { id: "a-1", stock: 4 },                          // found: only stock changes
+  { id: "b-2", sku: "B-002", name: "Air filter" },  // new: added with this id
+]);
+```
+
+Throws `VALIDATION` for a row without an `id`, an `id` given twice, or a new row missing a required field, and `UNIQUE` like `create` and `update`.
+
 ### `delete(where)`
 
 Deletes every matching row and returns how many were removed. In a Table the rows below shift up inside the table's columns. In a plain tab the whole sheet row is removed.
@@ -635,7 +648,7 @@ Ranges must not overlap (`SCHEMA` error). Gaps are allowed, but writing a row th
 
 ### Methods
 
-A sharded model has the same methods as a normal model: `findMany`, `findFirst`, `findById`, `count`, `create`, `createMany`, `importMany`, `update`, `updateById`, `upsert`, `delete`, `deleteById`, `join`, `sync`. The differences:
+A sharded model has the same methods as a normal model: `findMany`, `findFirst`, `findById`, `count`, `create`, `createMany`, `importMany`, `saveMany`, `update`, `updateById`, `upsert`, `delete`, `deleteById`, `join`, `sync`. The differences:
 
 | Method | Behavior |
 | ------ | -------- |
@@ -644,6 +657,7 @@ A sharded model has the same methods as a normal model: `findMany`, `findFirst`,
 | `findMany` over several | Rows are merged, then `orderBy`, `offset` and `limit` apply to the whole result. Without `orderBy` you get range order. |
 | `findById(id, hint?)`, `updateById(id, data, hint?)`, `deleteById(id, hint?)` | An id does not tell which spreadsheet holds it, so they search from newest to oldest. Pass a partition value as `hint` to read only one spreadsheet. |
 | `update` that changes the partition field | The row moves to the spreadsheet that now owns it. It is inserted there first and deleted from the old one after, so a failure leaves a duplicate and not a loss. The `id` and all other values are kept, and `auto: "update"` fields are refreshed. |
+| `saveMany(rows, { previous })` | Each row goes to the spreadsheet that owns its partition value, updated there or added. A row added to one spreadsheet may still sit in the one that owned its old value: that copy is deleted after the write, so a failure leaves a duplicate, not a loss. `previous` names, by id, the partition value a row had before (`null` for a new row), so only that spreadsheet is searched; a row it does not name is looked for in every other spreadsheet. Every row needs the partition field. |
 | `upsert` | Looks for a match in the candidate spreadsheets, otherwise creates in the right one. |
 
 ```ts
