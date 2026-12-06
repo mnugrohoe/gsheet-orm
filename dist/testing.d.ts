@@ -1,4 +1,4 @@
-import { D as Driver, b as DateFormat, c as ColumnSpec, d as RawRow, e as Cell, f as RowUpdate } from './types-BASgifp1.js';
+import { D as Driver, b as DateFormat, c as ColumnSpec, d as RawRow, e as Cell, f as RowUpdate } from './types-MfBKjHzx.js';
 
 /**
  * In-memory driver for unit-testing code that uses gsheet-orm without touching Google.
@@ -19,6 +19,8 @@ declare class MemoryDriver implements Driver {
     init(columns: ColumnSpec[], { migrate }: {
         migrate: boolean;
     }): Promise<string[]>;
+    /** Moves columns and their cells, like a column move in Sheets. */
+    arrange(order: string[]): Promise<string[]>;
     read(): Promise<RawRow[]>;
     append(rows: Cell[][]): Promise<void>;
     /** Writes only the defined cells, like the real drivers. */

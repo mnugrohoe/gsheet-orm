@@ -32,3 +32,4 @@ export type {
   SystemFields,
   WritableKeys,
 } from "./types.js";
+export type { CopySheetsOptions, CopySheetsResult } from "./copy.js";

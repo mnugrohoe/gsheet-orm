@@ -237,6 +237,62 @@ export class SheetsApi implements SheetsApiLike {
     return rows.map((r: any) => (r.values ?? []).map((v: any) => v?.userEnteredValue?.formulaValue != null));
   }
 
+  /** Copies one tab, with its formats and charts, to the end of another spreadsheet (copyTo). */
+  async copySheetTo(sheetId: number, destinationSpreadsheetId: string): Promise<{ sheetId: number; title: string }> {
+    const res = await this.call(() =>
+      this.api.spreadsheets.sheets.copyTo({
+        spreadsheetId: this.spreadsheetId,
+        sheetId,
+        requestBody: { destinationSpreadsheetId },
+      }),
+    );
+    return { sheetId: res.data.sheetId ?? 0, title: res.data.title ?? "" };
+  }
+
+  /** The charts on each tab (id and position), by sheet id. */
+  async listSheetCharts(): Promise<Map<number, { chartId: number; position: any }[]>> {
+    const res = await this.call(() =>
+      this.api.spreadsheets.get({ spreadsheetId: this.spreadsheetId, fields: "sheets(properties.sheetId,charts(chartId,position))" }),
+    );
+    return new Map(
+      (res.data.sheets ?? []).map((s: any) => [s.properties?.sheetId ?? 0, (s.charts ?? []).map((c: any) => ({ chartId: c.chartId as number, position: c.position }))]),
+    );
+  }
+
+  /** A range as typed: formulas as text (in the spreadsheet's locale), other cells as their values. */
+  async getFormulas(range: string): Promise<unknown[][]> {
+    const res = await this.call(() =>
+      this.api.spreadsheets.values.get({ spreadsheetId: this.spreadsheetId, range, valueRenderOption: "FORMULA" }),
+    );
+    return (res.data.values as unknown[][] | undefined) ?? [];
+  }
+
+  /** One tab's properties, charts and pivot tables (with the cell each pivot table starts in). */
+  async sheetDetails(title: string): Promise<{
+    properties: any;
+    charts: any[];
+    pivots: { row: number; column: number; pivotTable: any }[];
+  }> {
+    const res = await this.call(() =>
+      this.api.spreadsheets.get({
+        spreadsheetId: this.spreadsheetId,
+        ranges: [quoteTitle(title)],
+        includeGridData: true,
+        fields: "sheets(properties,charts,data(startRow,startColumn,rowData(values(pivotTable))))",
+      }),
+    );
+    const s: any = res.data.sheets?.[0] ?? {};
+    const pivots: { row: number; column: number; pivotTable: any }[] = [];
+    for (const d of s.data ?? []) {
+      (d.rowData ?? []).forEach((r: any, i: number) =>
+        (r.values ?? []).forEach((v: any, j: number) => {
+          if (v?.pivotTable) pivots.push({ row: (d.startRow ?? 0) + i, column: (d.startColumn ?? 0) + j, pivotTable: v.pivotTable });
+        }),
+      );
+    }
+    return { properties: s.properties ?? {}, charts: s.charts ?? [], pivots };
+  }
+
   async appendValues(range: string, values: unknown[][]): Promise<void> {
     await this.call(() =>
       this.api.spreadsheets.values.append({
@@ -249,3 +305,5 @@ export class SheetsApi implements SheetsApiLike {
     );
   }
 }
+
+const quoteTitle = (title: string): string => `'${title.replace(/'/g, "''")}'`;

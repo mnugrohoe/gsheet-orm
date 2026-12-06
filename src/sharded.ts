@@ -243,6 +243,11 @@ export class ShardedModel<S extends Schema = Schema> {
     await mapLimit(this.shards, this.limit, (s) => s.model.sync());
   }
 
+  /** `model.arrange()` on every spreadsheet: the columns into schema order. */
+  async arrange(): Promise<void> {
+    await mapLimit(this.shards, this.limit, (s) => s.model.arrange());
+  }
+
   /** `model.check()` for every spreadsheet, read-only; each report names its shard. */
   async check(): Promise<(StructureCheck & { shard: string; spreadsheetId: string })[]> {
     return mapLimit(this.shards, this.limit, async (s) => ({ ...(await s.model.check()), shard: s.label, spreadsheetId: s.spreadsheetId }));

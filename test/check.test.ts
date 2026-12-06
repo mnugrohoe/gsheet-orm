@@ -51,6 +51,7 @@ describe("model.check()", () => {
       missingComputed: ["label"],
       extra: ["notes"],
       ok: false,
+      ordered: true,
     });
     noWrites(writes);
   });
@@ -72,6 +73,7 @@ describe("model.check()", () => {
       missingComputed: ["label"],
       extra: [],
       ok: false,
+      ordered: false,
     });
     noWrites(writes);
   });

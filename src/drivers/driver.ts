@@ -57,6 +57,7 @@ export interface ColumnSpec {
   name: string;
   type: FieldType;
   enum?: readonly string[];
+  dropdownFrom?: { table: string; column: string };
 }
 
 /**
@@ -108,4 +109,9 @@ export interface Driver {
    * not exist. Used by `model.check()`. Optional, so drivers written before 0.7.0 still compile.
    */
   currentHeader?(): Promise<string[] | null>;
+  /**
+   * Moves the columns into `order` (names; columns not named keep their order after the named ones)
+   * and returns the new header. Optional: used by `model.arrange()`.
+   */
+  arrange?(order: string[]): Promise<string[]>;
 }

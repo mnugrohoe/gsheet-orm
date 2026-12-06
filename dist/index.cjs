@@ -203,6 +203,54 @@ var SheetsApi = class {
     const rows = res.data.sheets?.[0]?.data?.[0]?.rowData ?? [];
     return rows.map((r) => (r.values ?? []).map((v) => v?.userEnteredValue?.formulaValue != null));
   }
+  /** Copies one tab, with its formats and charts, to the end of another spreadsheet (copyTo). */
+  async copySheetTo(sheetId, destinationSpreadsheetId) {
+    const res = await this.call(
+      () => this.api.spreadsheets.sheets.copyTo({
+        spreadsheetId: this.spreadsheetId,
+        sheetId,
+        requestBody: { destinationSpreadsheetId }
+      })
+    );
+    return { sheetId: res.data.sheetId ?? 0, title: res.data.title ?? "" };
+  }
+  /** The charts on each tab (id and position), by sheet id. */
+  async listSheetCharts() {
+    const res = await this.call(
+      () => this.api.spreadsheets.get({ spreadsheetId: this.spreadsheetId, fields: "sheets(properties.sheetId,charts(chartId,position))" })
+    );
+    return new Map(
+      (res.data.sheets ?? []).map((s) => [s.properties?.sheetId ?? 0, (s.charts ?? []).map((c) => ({ chartId: c.chartId, position: c.position }))])
+    );
+  }
+  /** A range as typed: formulas as text (in the spreadsheet's locale), other cells as their values. */
+  async getFormulas(range) {
+    const res = await this.call(
+      () => this.api.spreadsheets.values.get({ spreadsheetId: this.spreadsheetId, range, valueRenderOption: "FORMULA" })
+    );
+    return res.data.values ?? [];
+  }
+  /** One tab's properties, charts and pivot tables (with the cell each pivot table starts in). */
+  async sheetDetails(title) {
+    const res = await this.call(
+      () => this.api.spreadsheets.get({
+        spreadsheetId: this.spreadsheetId,
+        ranges: [quoteTitle(title)],
+        includeGridData: true,
+        fields: "sheets(properties,charts,data(startRow,startColumn,rowData(values(pivotTable))))"
+      })
+    );
+    const s = res.data.sheets?.[0] ?? {};
+    const pivots = [];
+    for (const d of s.data ?? []) {
+      (d.rowData ?? []).forEach(
+        (r, i) => (r.values ?? []).forEach((v, j) => {
+          if (v?.pivotTable) pivots.push({ row: (d.startRow ?? 0) + i, column: (d.startColumn ?? 0) + j, pivotTable: v.pivotTable });
+        })
+      );
+    }
+    return { properties: s.properties ?? {}, charts: s.charts ?? [], pivots };
+  }
   async appendValues(range, values) {
     await this.call(
       () => this.api.spreadsheets.values.append({
@@ -214,6 +262,149 @@ var SheetsApi = class {
       })
     );
   }
+};
+var quoteTitle = (title) => `'${title.replace(/'/g, "''")}'`;
+
+// src/a1.ts
+function colLetter(n) {
+  let s = "";
+  while (n > 0) {
+    const r = (n - 1) % 26;
+    s = String.fromCharCode(65 + r) + s;
+    n = Math.floor((n - 1) / 26);
+  }
+  return s;
+}
+var quoteSheet = (title) => `'${title.replace(/'/g, "''")}'`;
+
+// src/copy.ts
+var apply = (formula, replace) => (replace ?? []).reduce((f, [find, to]) => typeof find === "string" ? f.split(find).join(to) : f.replace(find, to), formula);
+var GRID_KEYS = ["sheetId", "rowIndex", "columnIndex", "startRowIndex", "endRowIndex", "startColumnIndex", "endColumnIndex"];
+var sheetOf = (o) => GRID_KEYS.some((k) => k in o) ? typeof o.sheetId === "number" ? o.sheetId : 0 : null;
+function remapIds(value, ids) {
+  if (Array.isArray(value)) return value.map((v) => remapIds(v, ids));
+  if (value && typeof value === "object") {
+    const out = {};
+    for (const [k, v] of Object.entries(value)) out[k] = remapIds(v, ids);
+    const id = sheetOf(out);
+    if (id !== null && ids.has(id)) out.sheetId = ids.get(id);
+    return out;
+  }
+  return value;
+}
+async function copySheets(src, dst, opts) {
+  const wanted = opts.sheets.map((s) => typeof s === "string" ? { sheet: s, title: s } : { sheet: s.sheet, title: s.title ?? s.sheet });
+  const [srcSheets, dstSheets] = await Promise.all([src.listSheets(), dst.listSheets()]);
+  const ids = /* @__PURE__ */ new Map();
+  const clashes = dstSheets.filter((d) => wanted.some((w) => w.title === d.title));
+  if (clashes.length && !opts.overwrite) {
+    throw new GSheetError("SCHEMA", `The destination already has ${clashes.map((c) => `"${c.title}"`).join(", ")}. Pass overwrite: true to replace.`);
+  }
+  for (const [from, to] of Object.entries(opts.sheetMap ?? {})) {
+    const s = srcSheets.find((x) => x.title === from);
+    const d = dstSheets.find((x) => x.title === to);
+    if (!s) throw new GSheetError("SCHEMA", `sheetMap: the source has no tab "${from}"`);
+    if (!d) throw new GSheetError("SCHEMA", `sheetMap: the destination has no tab "${to}"`);
+    ids.set(s.sheetId, d.sheetId);
+  }
+  const copies = [];
+  for (const w of wanted) {
+    const s = srcSheets.find((x) => x.title === w.sheet);
+    if (!s) throw new GSheetError("SCHEMA", `The source has no tab "${w.sheet}"`);
+    const copied = await src.copySheetTo(s.sheetId, dst.spreadsheetId);
+    ids.set(s.sheetId, copied.sheetId);
+    copies.push({ sheet: w.sheet, title: w.title, srcId: s.sheetId, sheetId: copied.sheetId, details: await src.sheetDetails(w.sheet) });
+  }
+  await dst.batchUpdate([
+    ...clashes.map((c) => ({ deleteSheet: { sheetId: c.sheetId } })),
+    ...copies.map((c) => ({
+      updateSheetProperties: {
+        properties: { sheetId: c.sheetId, title: c.title, hidden: Boolean(c.details.properties.hidden) },
+        fields: "title,hidden"
+      }
+    }))
+  ]);
+  const renames = copies.filter((c) => c.title !== c.sheet).flatMap((c) => [[`${quoteSheet(c.sheet)}!`, `${quoteSheet(c.title)}!`], [`${c.sheet}!`, `${quoteSheet(c.title)}!`]]);
+  let formulas = 0;
+  for (const c of copies) {
+    const grid = await src.getFormulas(quoteSheet(c.sheet));
+    const data = [];
+    grid.forEach((row, i) => {
+      let run = null;
+      const flush = () => {
+        if (!run) return;
+        const a = `${colLetter(run.start + 1)}${i + 1}`;
+        const b = `${colLetter(run.start + run.cells.length)}${i + 1}`;
+        data.push({ range: `${quoteSheet(c.title)}!${a}:${b}`, values: [run.cells] });
+        formulas += run.cells.length;
+        run = null;
+      };
+      row.forEach((cell, j) => {
+        if (typeof cell === "string" && cell.startsWith("=")) {
+          const f = apply(apply(cell, renames), opts.replace);
+          if (run && run.start + run.cells.length === j) run.cells.push(f);
+          else {
+            flush();
+            run = { start: j, cells: [f] };
+          }
+        } else flush();
+      });
+      flush();
+    });
+    if (data.length) await dst.batchUpdateValues(data, "USER_ENTERED");
+  }
+  for (const c of copies) {
+    for (const p of c.details.pivots) {
+      const mapped = remapIds(p.pivotTable, ids);
+      const next = opts.pivot ? opts.pivot(mapped, { sheet: c.sheet, row: p.row, column: p.column }) : mapped;
+      await dst.batchUpdate([
+        {
+          updateCells: {
+            start: { sheetId: c.sheetId, rowIndex: p.row, columnIndex: p.column },
+            rows: [{ values: [next ? { pivotTable: next } : {}] }],
+            fields: "pivotTable"
+          }
+        }
+      ]);
+    }
+  }
+  const skippedCharts = [];
+  const now = await dst.listSheetCharts();
+  for (const c of copies) {
+    const copied = now.get(c.sheetId) ?? [];
+    for (const chart of c.details.charts) {
+      const { chartId: _id, position, ...rest } = chart;
+      if (!readsOtherSheets(rest, c.srcId)) continue;
+      const twin = copied.find((x) => samePlace(x.position, position));
+      try {
+        if (!rest.spec || !Object.keys(rest.spec).length) throw new Error("Google does not describe this chart type, so it cannot be rebuilt");
+        await dst.batchUpdate([
+          ...twin ? [{ deleteEmbeddedObject: { objectId: twin.chartId } }] : [],
+          { addChart: { chart: remapIds({ ...rest, position }, ids) } }
+        ]);
+      } catch (e) {
+        skippedCharts.push({ sheet: c.title, reason: e instanceof Error ? e.message : String(e) });
+      }
+    }
+  }
+  return { sheets: copies.map((c) => ({ title: c.title, sheetId: c.sheetId })), formulas, skippedCharts };
+}
+function readsOtherSheets(chart, own) {
+  let found = false;
+  const walk = (v) => {
+    if (found || !v || typeof v !== "object") return;
+    if (Array.isArray(v)) return v.forEach(walk);
+    const id = sheetOf(v);
+    if (id !== null && id !== own) found = true;
+    else Object.values(v).forEach(walk);
+  };
+  walk(chart);
+  return found;
+}
+var samePlace = (a, b) => {
+  const p = a?.overlayPosition;
+  const q = b?.overlayPosition;
+  return Boolean(p && q) && p.anchorCell?.rowIndex === q.anchorCell?.rowIndex && p.anchorCell?.columnIndex === q.anchorCell?.columnIndex && (p.offsetXPixels ?? 0) === (q.offsetXPixels ?? 0) && (p.offsetYPixels ?? 0) === (q.offsetYPixels ?? 0);
 };
 
 // src/model.ts
@@ -265,17 +456,30 @@ function deserialize(raw, type) {
   }
 }
 
-// src/a1.ts
-function colLetter(n) {
-  let s = "";
-  while (n > 0) {
-    const r = (n - 1) % 26;
-    s = String.fromCharCode(65 + r) + s;
-    n = Math.floor((n - 1) / 26);
+// src/drivers/arrange.ts
+function moveColumnRequests(sheetId, startColumnIndex, header, order) {
+  const named = order.filter((n, i) => header.includes(n) && order.indexOf(n) === i);
+  const rest = header.filter((n) => n && !named.includes(n));
+  const blanks = header.filter((n) => !n);
+  const target = [...named, ...rest, ...blanks];
+  const current = [...header];
+  const from = header.map((_, i) => i);
+  const requests = [];
+  for (let i = 0; i < target.length; i++) {
+    if (!target[i]) break;
+    const j = current.indexOf(target[i], i);
+    if (j === i) continue;
+    requests.push({
+      moveDimension: {
+        source: { sheetId, dimension: "COLUMNS", startIndex: startColumnIndex + j, endIndex: startColumnIndex + j + 1 },
+        destinationIndex: startColumnIndex + i
+      }
+    });
+    current.splice(i, 0, ...current.splice(j, 1));
+    from.splice(i, 0, ...from.splice(j, 1));
   }
-  return s;
+  return { requests, header: current, from };
 }
-var quoteSheet = (title) => `'${title.replace(/'/g, "''")}'`;
 
 // src/drivers/grow.ts
 var ROW_BUFFER = 100;
@@ -393,6 +597,15 @@ var SheetDriver = class {
     this.width = header.length;
     return header;
   }
+  async arrange(order) {
+    const header = await this.currentHeader() ?? [];
+    if (this.sheetId === void 0) {
+      this.sheetId = (await this.api.listSheets()).find((s) => s.title === this.cfg.tabName)?.sheetId;
+    }
+    const { requests, header: next } = moveColumnRequests(this.sheetId, 0, header, order);
+    if (requests.length) await this.api.batchUpdate(requests);
+    return next;
+  }
   async read() {
     const values = await this.api.getValues(`${this.q}!A2:${colLetter(this.width)}`);
     return values.map((v, i) => ({ rowNum: i + 2, values: v }));
@@ -466,6 +679,8 @@ var TableDriver = class {
   dateFormat = "serial";
   tableId;
   meta;
+  /** Every sheet as of the last fetchMeta(): the dropdown sources are looked up here, with no extra read. */
+  sheets = [];
   async init(columns, { migrate }) {
     if (!this.cfg.existing) await this.createTable(columns);
     let meta = await this.fetchMeta();
@@ -482,7 +697,55 @@ var TableDriver = class {
       meta = await this.fetchMeta();
       header = await this.readHeader(meta);
     }
+    if (migrate || !this.cfg.existing) await this.syncDropdowns(columns, meta, header);
     return header;
+  }
+  async arrange(order) {
+    const meta = await this.fetchMeta();
+    const header = await this.readHeader(meta);
+    const { requests, header: next } = moveColumnRequests(meta.range.sheetId, meta.range.startColumnIndex, header, order);
+    if (requests.length) await this.api.batchUpdate(requests);
+    this.meta = void 0;
+    return next;
+  }
+  /**
+   * Points every `dropdownFrom` column at its source column, as an A1 range (Google accepts only that
+   * form through the API, not `=Table[Column]`). The Table's column properties are sent whole, so the
+   * other columns' dropdowns are sent back too, with any `=Table[Column]` turned into A1 the same way.
+   */
+  async syncDropdowns(columns, meta, header) {
+    const wanted = columns.filter((c) => c.dropdownFrom);
+    if (!wanted.length) return;
+    const tables = this.sheets.flatMap((s) => s.tables);
+    const own = tables.find((t) => t.tableId === meta.tableId) ?? meta;
+    const props = header.map((name, i) => {
+      const found = own.columnProperties.find((p) => (p.columnIndex ?? 0) === i);
+      return { ...found ?? {}, columnIndex: i, columnName: found?.columnName ?? name };
+    });
+    let changed = false;
+    for (const c of wanted) {
+      const i = header.indexOf(c.name);
+      if (i < 0) continue;
+      const value = rangeOf(tables, c.dropdownFrom.table, c.dropdownFrom.column, this.cfg.tableName, c.name);
+      const p = props[i];
+      const current = p.dataValidationRule?.condition;
+      if (p.columnType === "DROPDOWN" && current?.type === "ONE_OF_RANGE" && sameRange(current.values?.[0]?.userEnteredValue, value)) continue;
+      props[i] = {
+        columnIndex: i,
+        columnName: p.columnName,
+        columnType: "DROPDOWN",
+        dataValidationRule: { condition: { type: "ONE_OF_RANGE", values: [{ userEnteredValue: value }] } }
+      };
+      changed = true;
+    }
+    if (!changed) return;
+    for (const p of props) {
+      const v = p.dataValidationRule?.condition;
+      if (v?.type !== "ONE_OF_RANGE") continue;
+      const ref = /^=\s*([^[\]]+)\[([^\]]+)\]\s*$/.exec(String(v.values?.[0]?.userEnteredValue ?? ""));
+      if (ref) v.values = [{ userEnteredValue: rangeOf(tables, ref[1], ref[2], this.cfg.tableName, p.columnName) }];
+    }
+    await this.api.batchUpdate([{ updateTable: { table: { tableId: meta.tableId, columnProperties: props }, fields: "columnProperties" } }]);
   }
   async createTable(columns) {
     const sheets = await this.api.listSheets();
@@ -561,6 +824,7 @@ var TableDriver = class {
   }
   async fetchMeta() {
     const sheets = await this.api.listSheets();
+    this.sheets = sheets;
     for (const s of sheets) {
       const t = s.tables.find((t2) => this.tableId ? t2.tableId === this.tableId : t2.name === this.cfg.tableName);
       if (t) {
@@ -752,6 +1016,18 @@ var TableDriver = class {
     );
   }
 };
+function rangeOf(tables, table, column, owner, field) {
+  const t = tables.find((x) => x.name === table);
+  if (!t) throw new GSheetError("SCHEMA", `Table "${owner}", column "${field}": dropdownFrom table "${table}" not found`);
+  const p = t.columnProperties.find((c) => c.columnName === column);
+  if (!p) throw new GSheetError("SCHEMA", `Table "${owner}", column "${field}": table "${table}" has no column "${column}"`);
+  const letter = colLetter(t.range.startColumnIndex + (p.columnIndex ?? 0) + 1);
+  return `=${quoteSheet(t.sheetTitle)}!$${letter}$${t.range.startRowIndex + 2}:$${letter}`;
+}
+var sameRange = (a, b) => {
+  const plain = (v) => v.replace(/'((?:[^']|'')+)'!/g, (_m, t) => `${t.replace(/''/g, "'")}!`);
+  return typeof a === "string" && plain(a) === plain(b);
+};
 
 // src/drivers/resolve.ts
 async function resolveDriver(api, spec) {
@@ -931,6 +1207,9 @@ var Model = class {
         }
         f = { ...f, computed: true };
       }
+      if (f.dropdownFrom && (f.type !== "string" || f.computed || f.enum)) {
+        throw new GSheetError("SCHEMA", `[${name}] "${key}": dropdownFrom needs a plain string field (not computed, formula or enum)`);
+      }
       if (f.auto && f.type !== "date") {
         throw new GSheetError("SCHEMA", `[${name}] "${key}": auto needs a date field`);
       }
@@ -950,11 +1229,9 @@ var Model = class {
     this.autoFields = Object.keys(this.fields).filter((k) => this.fields[k].auto);
     this.computedFields = Object.keys(this.fields).filter((k) => this.fields[k].computed);
     this.formulaFields = Object.keys(this.fields).filter((k) => this.fields[k].formula !== void 0);
-    this.columns = [
-      { name: this.idColumn, type: "string" },
-      // computed columns belong to the sheet; formula columns are written by the library, so they are created too
-      ...Object.entries(this.fields).filter(([, f]) => !f.computed || f.formula !== void 0).map(([n, f]) => ({ name: n, type: f.type, enum: f.enum }))
-    ];
+    const idSpec = { name: this.idColumn, type: "string" };
+    const fieldSpecs = Object.entries(this.fields).filter(([, f]) => !f.computed || f.formula !== void 0).map(([n, f]) => ({ name: n, type: f.type, enum: f.enum, dropdownFrom: f.dropdownFrom }));
+    this.columns = opts.idPosition === "last" ? [...fieldSpecs, idSpec] : [idSpec, ...fieldSpecs];
     this.types = new Map([
       [this.idColumn, "string"],
       ...Object.entries(this.fields).map(([n, f]) => [n, f.type])
@@ -1001,7 +1278,7 @@ var Model = class {
     const o = this.opts;
     const expected = this.columns.map((c) => c.name);
     const computed = this.computedFields.filter((k) => this.fields[k].formula === void 0);
-    const absent = { model: this.name, source: null, missing: expected, missingComputed: computed, extra: [], ok: false };
+    const absent = { model: this.name, source: null, missing: expected, missingComputed: computed, extra: [], ok: false, ordered: false };
     let driver = o.driver;
     if (!driver) {
       try {
@@ -1022,6 +1299,7 @@ var Model = class {
     }
     const header = await driver.currentHeader();
     if (header === null) return absent;
+    const order = this.orderFor(header);
     const known = /* @__PURE__ */ new Set([...expected, ...this.computedFields]);
     const missing = expected.filter((c) => !header.includes(c));
     return {
@@ -1030,8 +1308,35 @@ var Model = class {
       missing,
       missingComputed: computed.filter((c) => !header.includes(c)),
       extra: header.filter((c) => c && !known.has(c)),
-      ok: missing.length === 0
+      ok: missing.length === 0,
+      ordered: moveColumnRequests(0, 0, header, order).requests.length === 0
     };
+  }
+  /**
+   * The column order of the schema: the fields as declared (computed ones too), then columns the
+   * schema does not know, with the id column first or last (`idPosition`).
+   */
+  orderFor(header) {
+    const fields = Object.keys(this.fields);
+    const known = /* @__PURE__ */ new Set([this.idColumn, ...fields]);
+    const extras = header.filter((c) => c && !known.has(c));
+    return this.opts.idPosition === "last" ? [...fields, ...extras, this.idColumn] : [this.idColumn, ...fields, ...extras];
+  }
+  /**
+   * Moves the columns into schema order (see `orderFor`) and returns the new header. Data, formulas
+   * and references to the columns move with them; nothing is deleted. Needs `migrate` on.
+   */
+  async arrange() {
+    await this.sync();
+    const driver = this.driver;
+    if (this.opts.migrate === false) {
+      throw new GSheetError("CONFIG", `[${this.name}] arrange() changes the sheet: it needs migrate on`);
+    }
+    if (!driver.arrange) throw new GSheetError("CONFIG", `[${this.name}] this driver cannot arrange columns`);
+    this.header = await driver.arrange(this.orderFor(this.header));
+    this.formulas = new Map(this.formulaFields.map((k) => [k, this.compileFormula(k, this.fields[k].formula)]));
+    this.invalidate();
+    return this.header;
   }
   /** Connects, creates the tab/table if allowed and adds missing columns. Runs automatically. */
   sync() {
@@ -1496,6 +1801,10 @@ var ShardedModel = class {
   async sync() {
     await mapLimit(this.shards, this.limit, (s) => s.model.sync());
   }
+  /** `model.arrange()` on every spreadsheet: the columns into schema order. */
+  async arrange() {
+    await mapLimit(this.shards, this.limit, (s) => s.model.arrange());
+  }
   /** `model.check()` for every spreadsheet, read-only; each report names its shard. */
   async check() {
     return mapLimit(this.shards, this.limit, async (s) => ({ ...await s.model.check(), shard: s.label, spreadsheetId: s.spreadsheetId }));
@@ -1806,6 +2115,15 @@ var GSheetDB = class {
         );
       return this.apiFor(id);
     });
+  }
+  /**
+   * Copies tabs from another spreadsheet (a report, a dashboard) into this one, with formats, charts and
+   * pivot tables, and repairs the references copyTo breaks. See `CopySheetsOptions`.
+   */
+  copySheets(opts) {
+    const to = opts.to ?? this.opts.spreadsheetId;
+    if (!to) throw new GSheetError("CONFIG", "copySheets: no destination. Pass `to` or a default spreadsheetId.");
+    return copySheets(this.apiFor(opts.from), this.apiFor(to), opts);
   }
   /**
    * Same as `db.model(name, schema, { partitionBy, shards })`, always with the shards given here.

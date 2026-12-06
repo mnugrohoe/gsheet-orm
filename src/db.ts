@@ -1,4 +1,5 @@
 import { SheetsApi, lazySheets, type ClientOptions } from "./client.js";
+import { copySheets, type CopySheetsOptions, type CopySheetsResult } from "./copy.js";
 import { GSheetError } from "./errors.js";
 import { Model } from "./model.js";
 import {
@@ -103,6 +104,16 @@ export class GSheetDB {
         );
       return this.apiFor(id);
     });
+  }
+
+  /**
+   * Copies tabs from another spreadsheet (a report, a dashboard) into this one, with formats, charts and
+   * pivot tables, and repairs the references copyTo breaks. See `CopySheetsOptions`.
+   */
+  copySheets(opts: CopySheetsOptions): Promise<CopySheetsResult> {
+    const to = opts.to ?? this.opts.spreadsheetId;
+    if (!to) throw new GSheetError("CONFIG", "copySheets: no destination. Pass `to` or a default spreadsheetId.");
+    return copySheets(this.apiFor(opts.from), this.apiFor(to), opts);
   }
 
   /**

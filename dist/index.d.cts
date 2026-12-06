@@ -1,6 +1,6 @@
 import { sheets_v4 } from '@googleapis/sheets';
-import { W as Where, O as OrderBy, S as Schema, M as ModelOptions, a as StructureCheck, F as FindOptions, R as Row, C as CreateInput, U as UpdateInput, D as Driver, b as DateFormat, c as ColumnSpec, d as RawRow, e as Cell, f as RowUpdate } from './types-BASgifp1.cjs';
-export { g as FieldDef, h as FieldType, i as FormulaCell, I as InferRow, j as Operator, k as SystemFields, l as WritableKeys, m as cellRuns, n as isFormula, r as renderFormula } from './types-BASgifp1.cjs';
+import { W as Where, O as OrderBy, S as Schema, M as ModelOptions, a as StructureCheck, F as FindOptions, R as Row, C as CreateInput, U as UpdateInput, D as Driver, b as DateFormat, c as ColumnSpec, d as RawRow, e as Cell, f as RowUpdate } from './types-MfBKjHzx.cjs';
+export { g as FieldDef, h as FieldType, i as FormulaCell, I as InferRow, j as Operator, k as SystemFields, l as WritableKeys, m as cellRuns, n as isFormula, r as renderFormula } from './types-MfBKjHzx.cjs';
 
 interface ClientOptions {
     /** Default spreadsheet. Optional when every model passes its own (or uses shards). */
@@ -82,7 +82,79 @@ declare class SheetsApi implements SheetsApiLike {
         values: unknown[][];
     }[], input?: "RAW" | "USER_ENTERED"): Promise<void>;
     formulaMask(range: string): Promise<boolean[][]>;
+    /** Copies one tab, with its formats and charts, to the end of another spreadsheet (copyTo). */
+    copySheetTo(sheetId: number, destinationSpreadsheetId: string): Promise<{
+        sheetId: number;
+        title: string;
+    }>;
+    /** The charts on each tab (id and position), by sheet id. */
+    listSheetCharts(): Promise<Map<number, {
+        chartId: number;
+        position: any;
+    }[]>>;
+    /** A range as typed: formulas as text (in the spreadsheet's locale), other cells as their values. */
+    getFormulas(range: string): Promise<unknown[][]>;
+    /** One tab's properties, charts and pivot tables (with the cell each pivot table starts in). */
+    sheetDetails(title: string): Promise<{
+        properties: any;
+        charts: any[];
+        pivots: {
+            row: number;
+            column: number;
+            pivotTable: any;
+        }[];
+    }>;
     appendValues(range: string, values: unknown[][]): Promise<void>;
+}
+
+interface CopySheetsOptions {
+    /** Spreadsheet to copy from. */
+    from: string;
+    /** Spreadsheet to copy into. Default: the GSheetDB's default spreadsheet. */
+    to?: string;
+    /**
+     * Tabs to copy: a title, or `{ sheet, title }` to give the copy another name. They are copied
+     * together, so formulas, charts and pivot tables that point from one to another keep working.
+     */
+    sheets: (string | {
+        sheet: string;
+        title?: string;
+    })[];
+    /**
+     * Text changes for every formula, applied in order: `[find, replace]`. A string find replaces every
+     * occurrence; a RegExp follows its own flags. Use them to point formulas at the destination's
+     * tables, for example `["Account[Amount IDR]", "account[balance_idr]"]`.
+     */
+    replace?: ReadonlyArray<readonly [string | RegExp, string]>;
+    /**
+     * Source tabs that are not copied but have a counterpart in the destination, by title:
+     * `{ Transaction: "transaction" }`. Charts and pivot tables that read them are pointed at the counterpart.
+     */
+    sheetMap?: Record<string, string>;
+    /**
+     * Rewrites a pivot table before it is written, for example to point it at another range or other
+     * column offsets. Sheet ids are already mapped. Return null to leave that pivot table out.
+     */
+    pivot?: (pivotTable: any, at: {
+        sheet: string;
+        row: number;
+        column: number;
+    }) => any | null;
+    /** Replace a tab with the same title in the destination. Default false: such a tab is an error. */
+    overwrite?: boolean;
+}
+interface CopySheetsResult {
+    sheets: {
+        title: string;
+        sheetId: number;
+    }[];
+    /** Formula cells written. */
+    formulas: number;
+    /** Charts that could not be added, with Google's reason. */
+    skippedCharts: {
+        sheet: string;
+        reason: string;
+    }[];
 }
 
 /** Anything with findMany: a Model, a ShardedModel, or your own wrapper. */
@@ -152,6 +224,16 @@ declare class Model<S extends Schema = Schema> {
      * app at it, or in a script that reports differences.
      */
     check(): Promise<StructureCheck>;
+    /**
+     * The column order of the schema: the fields as declared (computed ones too), then columns the
+     * schema does not know, with the id column first or last (`idPosition`).
+     */
+    private orderFor;
+    /**
+     * Moves the columns into schema order (see `orderFor`) and returns the new header. Data, formulas
+     * and references to the columns move with them; nothing is deleted. Needs `migrate` on.
+     */
+    arrange(): Promise<string[]>;
     /** Connects, creates the tab/table if allowed and adds missing columns. Runs automatically. */
     sync(): Promise<void>;
     private init;
@@ -296,6 +378,8 @@ declare class ShardedModel<S extends Schema = Schema> {
     }[];
     /** Connects every spreadsheet (creates missing tabs/tables, adds missing columns). */
     sync(): Promise<void>;
+    /** `model.arrange()` on every spreadsheet: the columns into schema order. */
+    arrange(): Promise<void>;
     /** `model.check()` for every spreadsheet, read-only; each report names its shard. */
     check(): Promise<(StructureCheck & {
         shard: string;
@@ -385,6 +469,11 @@ declare class GSheetDB {
     model<const S extends Schema>(name: string, schema: S, opts: PartitionedModelOptions): ShardedModel<S>;
     model<const S extends Schema>(name: string, schema: S, opts?: ModelOptions): Model<S>;
     /**
+     * Copies tabs from another spreadsheet (a report, a dashboard) into this one, with formats, charts and
+     * pivot tables, and repairs the references copyTo breaks. See `CopySheetsOptions`.
+     */
+    copySheets(opts: CopySheetsOptions): Promise<CopySheetsResult>;
+    /**
      * Same as `db.model(name, schema, { partitionBy, shards })`, always with the shards given here.
      * Use it when this model has its own shard list.
      */
@@ -428,10 +517,19 @@ declare class TableDriver implements Driver {
     readonly dateFormat: DateFormat;
     private tableId?;
     private meta?;
+    /** Every sheet as of the last fetchMeta(): the dropdown sources are looked up here, with no extra read. */
+    private sheets;
     constructor(api: SheetsApiLike, cfg: TableDriverConfig);
     init(columns: ColumnSpec[], { migrate }: {
         migrate: boolean;
     }): Promise<string[]>;
+    arrange(order: string[]): Promise<string[]>;
+    /**
+     * Points every `dropdownFrom` column at its source column, as an A1 range (Google accepts only that
+     * form through the API, not `=Table[Column]`). The Table's column properties are sent whole, so the
+     * other columns' dropdowns are sent back too, with any `=Table[Column]` turned into A1 the same way.
+     */
+    private syncDropdowns;
     private createTable;
     currentHeader(): Promise<string[] | null>;
     private fetchMeta;
@@ -472,10 +570,11 @@ declare class SheetDriver implements Driver {
     init(columns: ColumnSpec[], { migrate }: {
         migrate: boolean;
     }): Promise<string[]>;
+    arrange(order: string[]): Promise<string[]>;
     read(): Promise<RawRow[]>;
     append(rows: Cell[][]): Promise<void>;
     update(rows: RowUpdate[]): Promise<void>;
     remove(rowNums: number[]): Promise<void>;
 }
 
-export { Cell, type ClientOptions, ColumnSpec, CreateInput, DateFormat, Driver, type ErrorCode, FindOptions, type FindPageOptions, GSheetDB, type GSheetDBOptions, GSheetError, type JoinOptions, type JoinType, type Joined, Model, ModelOptions, OrderBy, type Page, type PartitionedModelOptions, type Queryable, RawRow, Row, RowUpdate, Schema, type ShardDef, ShardedModel, type ShardedOptions, SheetDriver, type SheetMeta, SheetsApi, type SheetsApiLike, StructureCheck, TableDriver, type TableMeta, UpdateInput, Where, join, resolveDriver };
+export { Cell, type ClientOptions, ColumnSpec, type CopySheetsOptions, type CopySheetsResult, CreateInput, DateFormat, Driver, type ErrorCode, FindOptions, type FindPageOptions, GSheetDB, type GSheetDBOptions, GSheetError, type JoinOptions, type JoinType, type Joined, Model, ModelOptions, OrderBy, type Page, type PartitionedModelOptions, type Queryable, RawRow, Row, RowUpdate, Schema, type ShardDef, ShardedModel, type ShardedOptions, SheetDriver, type SheetMeta, SheetsApi, type SheetsApiLike, StructureCheck, TableDriver, type TableMeta, UpdateInput, Where, join, resolveDriver };

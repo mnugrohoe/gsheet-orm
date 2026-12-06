@@ -23,6 +23,33 @@ __export(testing_exports, {
   MemoryDriver: () => MemoryDriver
 });
 module.exports = __toCommonJS(testing_exports);
+
+// src/drivers/arrange.ts
+function moveColumnRequests(sheetId, startColumnIndex, header, order) {
+  const named = order.filter((n, i) => header.includes(n) && order.indexOf(n) === i);
+  const rest = header.filter((n) => n && !named.includes(n));
+  const blanks = header.filter((n) => !n);
+  const target = [...named, ...rest, ...blanks];
+  const current = [...header];
+  const from = header.map((_, i) => i);
+  const requests = [];
+  for (let i = 0; i < target.length; i++) {
+    if (!target[i]) break;
+    const j = current.indexOf(target[i], i);
+    if (j === i) continue;
+    requests.push({
+      moveDimension: {
+        source: { sheetId, dimension: "COLUMNS", startIndex: startColumnIndex + j, endIndex: startColumnIndex + j + 1 },
+        destinationIndex: startColumnIndex + i
+      }
+    });
+    current.splice(i, 0, ...current.splice(j, 1));
+    from.splice(i, 0, ...from.splice(j, 1));
+  }
+  return { requests, header: current, from };
+}
+
+// src/testing.ts
 var MemoryDriver = class {
   kind;
   dateFormat;
@@ -41,6 +68,13 @@ var MemoryDriver = class {
     const missing = columns.map((c) => c.name).filter((n) => !this.header.includes(n));
     if (missing.length && migrate) this.header = [...this.header, ...missing];
     return [...this.header];
+  }
+  /** Moves columns and their cells, like a column move in Sheets. */
+  async arrange(order) {
+    const { header, from } = moveColumnRequests(0, 0, this.header, order);
+    this.rows = this.rows.map((row) => from.map((j) => row[j] ?? ""));
+    this.header = header;
+    return [...header];
   }
   async read() {
     return this.rows.map((values, i) => ({

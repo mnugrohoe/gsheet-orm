@@ -1,6 +1,7 @@
 import { colLetter, quoteSheet } from "../a1.js";
-import type { SheetsApiLike, TableMeta } from "../client.js";
+import type { SheetMeta, SheetsApiLike, TableMeta } from "../client.js";
 import { GSheetError } from "../errors.js";
+import { moveColumnRequests } from "./arrange.js";
 import { ROW_BUFFER, addColumnsRequest, addRowsRequest, isGridError } from "./grow.js";
 import { cellRuns, isFormula, valueRanges, type Cell, type ColumnSpec, type DateFormat, type Driver, type RawRow, type RowUpdate } from "./driver.js";
 
@@ -57,6 +58,8 @@ export class TableDriver implements Driver {
 
   private tableId?: string;
   private meta?: TableMeta;
+  /** Every sheet as of the last fetchMeta(): the dropdown sources are looked up here, with no extra read. */
+  private sheets: SheetMeta[] = [];
 
   constructor(
     private readonly api: SheetsApiLike,
@@ -81,7 +84,58 @@ export class TableDriver implements Driver {
       meta = await this.fetchMeta();
       header = await this.readHeader(meta);
     }
+    if (migrate || !this.cfg.existing) await this.syncDropdowns(columns, meta, header);
     return header;
+  }
+
+  async arrange(order: string[]): Promise<string[]> {
+    const meta = await this.fetchMeta();
+    const header = await this.readHeader(meta);
+    const { requests, header: next } = moveColumnRequests(meta.range.sheetId, meta.range.startColumnIndex, header, order);
+    if (requests.length) await this.api.batchUpdate(requests);
+    this.meta = undefined;
+    return next;
+  }
+
+  /**
+   * Points every `dropdownFrom` column at its source column, as an A1 range (Google accepts only that
+   * form through the API, not `=Table[Column]`). The Table's column properties are sent whole, so the
+   * other columns' dropdowns are sent back too, with any `=Table[Column]` turned into A1 the same way.
+   */
+  private async syncDropdowns(columns: ColumnSpec[], meta: TableMeta, header: string[]) {
+    const wanted = columns.filter((c) => c.dropdownFrom);
+    if (!wanted.length) return;
+    const tables = this.sheets.flatMap((s) => s.tables);
+    const own = tables.find((t) => t.tableId === meta.tableId) ?? meta;
+
+    const props = header.map((name, i) => {
+      const found = own.columnProperties.find((p) => (p.columnIndex ?? 0) === i);
+      return { ...(found ?? {}), columnIndex: i, columnName: found?.columnName ?? name };
+    });
+    let changed = false;
+    for (const c of wanted) {
+      const i = header.indexOf(c.name);
+      if (i < 0) continue;
+      const value = rangeOf(tables, c.dropdownFrom!.table, c.dropdownFrom!.column, this.cfg.tableName, c.name);
+      const p = props[i]!;
+      const current = p.dataValidationRule?.condition;
+      if (p.columnType === "DROPDOWN" && current?.type === "ONE_OF_RANGE" && sameRange(current.values?.[0]?.userEnteredValue, value)) continue;
+      props[i] = {
+        columnIndex: i,
+        columnName: p.columnName,
+        columnType: "DROPDOWN",
+        dataValidationRule: { condition: { type: "ONE_OF_RANGE", values: [{ userEnteredValue: value }] } },
+      };
+      changed = true;
+    }
+    if (!changed) return;
+    for (const p of props) {
+      const v = p.dataValidationRule?.condition;
+      if (v?.type !== "ONE_OF_RANGE") continue;
+      const ref = /^=\s*([^[\]]+)\[([^\]]+)\]\s*$/.exec(String(v.values?.[0]?.userEnteredValue ?? ""));
+      if (ref) v.values = [{ userEnteredValue: rangeOf(tables, ref[1]!, ref[2]!, this.cfg.tableName, p.columnName) }];
+    }
+    await this.api.batchUpdate([{ updateTable: { table: { tableId: meta.tableId, columnProperties: props }, fields: "columnProperties" } }]);
   }
 
   private async createTable(columns: ColumnSpec[]) {
@@ -167,6 +221,7 @@ export class TableDriver implements Driver {
 
   private async fetchMeta(): Promise<TableMeta> {
     const sheets = await this.api.listSheets();
+    this.sheets = sheets;
     for (const s of sheets) {
       const t = s.tables.find((t) => (this.tableId ? t.tableId === this.tableId : t.name === this.cfg.tableName));
       if (t) {
@@ -387,3 +442,19 @@ export class TableDriver implements Driver {
     );
   }
 }
+
+/** `'Tab'!$C$2:$C`: a Table column from its first data row down, as a dropdown source. */
+function rangeOf(tables: TableMeta[], table: string, column: string, owner: string, field: string): string {
+  const t = tables.find((x) => x.name === table);
+  if (!t) throw new GSheetError("SCHEMA", `Table "${owner}", column "${field}": dropdownFrom table "${table}" not found`);
+  const p = t.columnProperties.find((c) => c.columnName === column);
+  if (!p) throw new GSheetError("SCHEMA", `Table "${owner}", column "${field}": table "${table}" has no column "${column}"`);
+  const letter = colLetter(t.range.startColumnIndex + (p.columnIndex ?? 0) + 1);
+  return `=${quoteSheet(t.sheetTitle)}!$${letter}$${t.range.startRowIndex + 2}:$${letter}`;
+}
+
+/** Google gives `='Tab'!$C$2:$C` back without the quotes when the title does not need them. */
+const sameRange = (a: unknown, b: string) => {
+  const plain = (v: string) => v.replace(/'((?:[^']|'')+)'!/g, (_m, t: string) => `${t.replace(/''/g, "'")}!`);
+  return typeof a === "string" && plain(a) === plain(b);
+};

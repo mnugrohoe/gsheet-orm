@@ -291,3 +291,28 @@ describe("docs: sharding, joins and recipes", () => {
     expect(await Doc.findMany({ where: { status: "active" } })).toEqual([]);
   });
 });
+
+describe("docs: layout", () => {
+  it("arrange() puts the columns in schema order with idPosition last", async () => {
+    const driver = new MemoryDriver({ header: ["id", "stock", "name"], rows: [["i1", 3, "Belt"]] });
+    const Item = db.model("items", { name: "string", stock: "number" }, { idPosition: "last", driver });
+    expect((await Item.check()).ordered).toBe(false);
+    expect(await Item.arrange()).toEqual(["name", "stock", "id"]);
+    expect(await Item.findById("i1")).toEqual({ id: "i1", name: "Belt", stock: 3 });
+  });
+
+  it("dropdownFrom pairs with a formula that looks the id up", async () => {
+    const driver = new MemoryDriver();
+    const Transaction = db.model(
+      "transaction",
+      {
+        category: { type: "string", dropdownFrom: { table: "category", column: "name" } },
+        category_id: { type: "string", formula: '=IF({id}="";"";XLOOKUP({category};category[name];category[id];""))' },
+      },
+      { driver },
+    );
+    await Transaction.create({ category: "Food" });
+    expect(driver.header).toEqual(["id", "category", "category_id"]);
+    expect(JSON.stringify(driver.rows[0]![2])).toContain("XLOOKUP");
+  });
+});

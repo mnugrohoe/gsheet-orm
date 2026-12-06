@@ -239,6 +239,8 @@ Every method has a full description and examples in [docs/API.md](./docs/API.md)
 | `join(other, options)`                         | joined rows                      | [Joins](./docs/API.md#joins)                                      |
 | `sync()`                                       | `void` (runs automatically)      | [model.source and sync](./docs/API.md#modelsource-and-modelsync) |
 | `check()`                                      | missing and extra columns, read-only | [model.check](./docs/API.md#modelcheck)                       |
+| `arrange()`                                    | the columns in schema order       | [model.arrange](./docs/API.md#modelarrange)                     |
+| `db.copySheets({ from, sheets, replace })`     | copies report tabs from another spreadsheet | [db.copySheets](./docs/API.md#dbcopysheetsoptions)     |
 
 `where` accepts equality, operators (`eq ne gt gte lt lte in notIn contains startsWith endsWith`), or a predicate `(row) => boolean`. See [where](./docs/API.md#where).
 
@@ -255,6 +257,7 @@ db.model(name, schema, {
   idColumn: "id", // header of the row id column, e.g. "TransId" to reuse a column you have
   healIds: true, // give hand-added rows an id (default off with a custom idColumn)
   generateId, // () => string for new ids, e.g. uuid's v7. Default crypto.randomUUID
+  idPosition: "first", // "last" puts the id column at the end (new tables and arrange())
   cache: { ttlMs: 5000 }, // optional read cache, invalidated by writes
 });
 ```

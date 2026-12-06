@@ -6,6 +6,7 @@ import type {
   RawRow,
   RowUpdate,
 } from "./drivers/driver.js";
+import { moveColumnRequests } from "./drivers/arrange.js";
 
 /**
  * In-memory driver for unit-testing code that uses gsheet-orm without touching Google.
@@ -44,6 +45,14 @@ export class MemoryDriver implements Driver {
       .filter((n) => !this.header.includes(n));
     if (missing.length && migrate) this.header = [...this.header, ...missing];
     return [...this.header];
+  }
+
+  /** Moves columns and their cells, like a column move in Sheets. */
+  async arrange(order: string[]): Promise<string[]> {
+    const { header, from } = moveColumnRequests(0, 0, this.header, order);
+    this.rows = this.rows.map((row) => from.map((j) => row[j] ?? ""));
+    this.header = header;
+    return [...header];
   }
 
   async read(): Promise<RawRow[]> {

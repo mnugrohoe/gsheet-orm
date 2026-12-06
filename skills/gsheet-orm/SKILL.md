@@ -42,6 +42,7 @@ const Transaction = db.model("transaction", {
 - Options: `required`, `unique`, `default` (value or function), `enum` (string, use `as const`), `auto` (`"create"` or `"update"`, date only), `computed`.
 - `computed: true` for anything the sheet fills (formula, lookup). It is read only, typed `T | null`, never written, never added by `migrate`, and cannot be combined with `required`, `unique`, `default` or `auto`. Passing it to `create` or `update` throws `VALIDATION`.
 - `formula: '=XLOOKUP({category_id};category[id];category[name];"")'` makes the library write that formula into every row it adds (`{column}` = that column's cell in the same row, `{id}` = the id column). Same rules as `computed`, but the column is created like any other. Costs one extra read and write per create. Start it with `=IF({id}="";"";…)` so a row without an id shows blanks.
+- `dropdownFrom: { table: "category", column: "name" }` (string fields, Table mode) makes the column a dropdown of another Table's column, so people pick a name. Pair it with a `formula` column that looks the id up from the name. Set when the model connects with `migrate` on; the value is not checked on write.
 - `id` is reserved. Every row has `id: string`.
 
 ## Model options for a spreadsheet you already have
@@ -56,9 +57,12 @@ db.model("transaction", schema, {
   idColumn: "app_id",     // an existing id column; do not also declare it as a field
   healIds: true,          // with a custom idColumn healing is off unless set
   generateId: v7,         // e.g. UUID v7 from "uuid", sortable by creation time
+  idPosition: "last",     // id column at the end of new tables and after arrange()
   cache: { ttlMs: 5_000 },
 });
 ```
+
+`await model.arrange()` moves the columns into schema order (fields as declared, unknown columns, then the id when `idPosition: "last"`); `check().ordered` says whether it is needed. `db.copySheets({ from, sheets, replace, sheetMap, pivot })` copies report tabs from another spreadsheet and rewrites their formulas, charts and pivot tables for the new tables.
 
 An app with many models should wrap `db.model` once with its defaults (a `defineModel(name, schema)` helper that returns a lazy getter), so every model gets the same options and the client is only built on first use.
 

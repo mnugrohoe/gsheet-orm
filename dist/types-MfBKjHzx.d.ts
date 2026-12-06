@@ -14,6 +14,10 @@ interface ColumnSpec {
     name: string;
     type: FieldType;
     enum?: readonly string[];
+    dropdownFrom?: {
+        table: string;
+        column: string;
+    };
 }
 /**
  * One row to update. `values` follows the header order. A cell that is `undefined` (or past the end
@@ -54,6 +58,11 @@ interface Driver {
      * not exist. Used by `model.check()`. Optional, so drivers written before 0.7.0 still compile.
      */
     currentHeader?(): Promise<string[] | null>;
+    /**
+     * Moves the columns into `order` (names; columns not named keep their order after the named ones)
+     * and returns the new header. Optional: used by `model.arrange()`.
+     */
+    arrange?(order: string[]): Promise<string[]>;
 }
 
 /** What `model.check()` found. Read-only: nothing in the spreadsheet is created or changed. */
@@ -69,6 +78,8 @@ interface StructureCheck {
     extra: string[];
     /** True when the storage exists and nothing is missing. */
     ok: boolean;
+    /** False when the columns are not in schema order (see `idPosition` and `model.arrange()`). */
+    ordered: boolean;
 }
 type FieldType = "string" | "number" | "boolean" | "date" | "json";
 interface FieldDef {
@@ -79,6 +90,16 @@ interface FieldDef {
     default?: unknown;
     /** string fields only. Validated on write; becomes a dropdown column in Table mode. */
     enum?: readonly string[];
+    /**
+     * string fields only, Table mode only. The column becomes a dropdown of the values in a column of
+     * another Table in the same spreadsheet, for example `{ table: "category", column: "name" }`, so a
+     * person editing the sheet picks a name instead of typing an id. Set when the model connects (with
+     * `migrate` on) and kept in step if the other column moves. The value is not checked on write.
+     */
+    dropdownFrom?: {
+        table: string;
+        column: string;
+    };
     /**
      * date fields only. Filled in by the library:
      * "create": set to now when the row is created.
@@ -216,6 +237,11 @@ interface ModelOptions {
      * Default `crypto.randomUUID()` (UUID v4). Pass for example uuid's `v7` for ids that sort by creation time.
      */
     generateId?: () => string;
+    /**
+     * Where the id column goes when the library creates the Table or tab, and when `model.arrange()`
+     * orders the columns. "first" (default) or "last", to keep the columns people read on the left.
+     */
+    idPosition?: "first" | "last";
     /** In-memory read cache. Writes always read fresh and invalidate it. */
     cache?: {
         ttlMs: number;

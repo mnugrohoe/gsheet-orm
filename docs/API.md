@@ -107,6 +107,30 @@ const Orders = db.model("orders", { date: { type: "date", required: true } }, { 
 
 Same as `db.model(name, schema, { partitionBy, shards })`, always using the `shards` you pass. Use it, or pass `shards` in the model options, when one model needs its own shard list. See [Sharding](#sharding-one-model-over-many-spreadsheets).
 
+### `db.copySheets(options)`
+
+Copies tabs from another spreadsheet into this one (or into `to`), with their formats, charts and pivot tables. Use it to bring a report or dashboard tab over to a new spreadsheet. Google's copy turns every reference to a tab or Table that is not part of the copy into `#REF!`, so `copySheets` writes each formula again from the source text, after your `replace` list, and rebuilds the charts and pivot tables that read other tabs.
+
+```ts
+const result = await db.copySheets({
+  from: OLD_SPREADSHEET_ID,
+  sheets: ["Account Summary", { sheet: "Dashboard Monthly", title: "Dashboard" }], // copied together
+  replace: [
+    ["Account[Amount IDR]", "account[balance_idr]"], // a string replaces every occurrence
+    [/Transaction\[Date\]/g, "transaction[date]"],   // a RegExp follows its flags
+  ],
+  sheetMap: { Transaction: "transaction" }, // tabs not copied, read by charts and pivot tables
+  pivot: (pivotTable, at) => pivotTable,    // optional: rewrite a pivot table (return null to leave it out)
+  overwrite: true,                          // replace tabs of the same title (default: SCHEMA error)
+});
+// { sheets: [{ title, sheetId }], formulas: 164, skippedCharts: [{ sheet, reason }] }
+```
+
+- Tabs in one call are copied together: formulas, charts and pivot tables that point from one to another keep working, also when you rename them with `title`.
+- Formulas are written as typed, in the source spreadsheet's locale (`;` or `,` between arguments). Copy between spreadsheets with the same locale.
+- A chart that reads only its own tab is kept as Google copied it. A chart that reads another tab is rebuilt with the sheet ids mapped (copied tabs and `sheetMap`). One Google cannot describe through the API, or that reads a tab you did not map, is listed in `skippedCharts`.
+- Pivot tables get the same sheet id mapping; `pivot` can change the rest, for example the column offsets when the source table has other columns.
+
 ### `db.apiFor(spreadsheetId)` and `db.api`
 
 Low-level handle for one spreadsheet (see [Advanced](#advanced)). All spreadsheets share one Google login. `db.api` is the handle for the default spreadsheet and throws `CONFIG` if there is none.
@@ -149,9 +173,27 @@ A new Table has one empty body row (Google cannot add rows to a Table without on
 | `unique`   | all         | No two rows may have the same value. Checked on `create`, `createMany`, `update`, `importMany`. `null` is ignored. |
 | `default`  | all         | A value, or a function called once per row. Used on create when the field is `undefined`.             |
 | `enum`     | `"string"`  | Allowed values. Validated on write. Becomes a dropdown column in a new table. Use `as const` for literal types. |
+| `dropdownFrom` | `"string"` | `{ table, column }`: the column becomes a dropdown of another Table's column. Table mode only. See [dropdowns from another table](#dropdowns-from-another-table). |
 | `auto`     | `"date"`    | `"create"`: set to now when the row is created. `"update"`: set to now on create and on every update. See [timestamps](#row-id-and-timestamps). |
 | `computed` | all         | Read-only column filled by the sheet (a formula or lookup). See [computed columns](#computed-columns). |
 | `formula`  | all         | A formula the library writes into every row it adds. Read only, like `computed`. See [formula columns](#formula-columns). |
+
+### Dropdowns from another table
+
+People who edit the sheet should pick a name, not type an id. `dropdownFrom` turns a string column into a dropdown of the values in a column of another Table in the same spreadsheet:
+
+```ts
+const Transaction = db.model("transaction", {
+  category: { type: "string", dropdownFrom: { table: "category", column: "name" } },
+  // the id follows the name, filled by the sheet
+  category_id: { type: "string", formula: '=IF({id}="";"";XLOOKUP({category};category[name];category[id];""))' },
+});
+```
+
+- Set when the model connects with `migrate` on (and on a Table it creates), and kept in step: if the other column moves, the next connection points the dropdown at it again. Nothing is written when it is already right.
+- Google accepts only an A1 range here through the API, so the dropdown reads like `='Category'!$B$2:$B`. Other columns' dropdowns written as `=Table[Column]` are sent back in that form too.
+- The value is not checked on write: a value that is not in the list is stored and shown with Sheets' warning.
+- Plain tabs (`source: "sheet"`) ignore it.
 
 ### Computed columns
 
@@ -257,6 +299,7 @@ Third argument of `db.model`. Everything is optional.
 | `idColumn`      | `"id"`   | Header of the column that holds the row id. Set it to an existing column such as `"TransId"` to avoid an extra column. See [Row id and timestamps](#row-id-and-timestamps). |
 | `healIds`       | `true` (`false` with a custom `idColumn`) | Give an `id` to rows typed in by hand in Sheets, the next time the model reads. Only the id cell and empty `auto` timestamps are written. Set `true` with a custom `idColumn` to heal it too. |
 | `generateId`    | `crypto.randomUUID` | `() => string` that makes new ids, on create (when no `id` is given) and when healing. For example `import { v7 } from "uuid"` and `generateId: v7` for ids that sort by creation time. |
+| `idPosition`    | `"first"` | Where the id column goes in a Table or tab the library creates, and in `model.arrange()`. `"last"` keeps the columns people read on the left. |
 | `cache`         | off      | `{ ttlMs: number }`. See [Caching](#caching).                                                       |
 | `driver`        | none     | Custom storage, mostly for tests. See [Testing](#testing).                                          |
 
@@ -290,10 +333,21 @@ const report = await Item.check();
 //   missingComputed: [],        // computed columns the header lacks: reads of them come back empty
 //   extra: ["notes"],           // header columns the schema does not know; never touched
 //   ok: false,                  // true when the storage exists and nothing is missing
+//   ordered: true,              // false when the columns are not in schema order (see arrange())
 // }
 ```
 
 A driver you wrote yourself needs `currentHeader()` for `check()`; without it `check()` throws a `CONFIG` error. The built-in drivers and `MemoryDriver` have it.
+
+### `model.arrange()`
+
+Moves the columns into schema order and returns the new header: the fields in the order you declared them (computed ones too), then the columns the schema does not know, with the id column first or last (`idPosition`). It moves whole columns, so data, formulas and references to them move along; nothing is deleted or rewritten. It needs `migrate` on. On a sharded model it arranges every spreadsheet.
+
+```ts
+const Item = db.model("items", { name: "string", stock: "number" }, { idPosition: "last" });
+(await Item.check()).ordered; // false: the sheet has id, stock, name
+await Item.arrange();         // ["name", "stock", "id"]
+```
 
 ---
 

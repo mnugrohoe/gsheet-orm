@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { SheetsApiLike } from "./client.js";
 import { deserialize, serialize } from "./codec.js";
 import type { Cell, ColumnSpec, Driver } from "./drivers/driver.js";
+import { moveColumnRequests } from "./drivers/arrange.js";
 import { resolveDriver } from "./drivers/resolve.js";
 import { GSheetError } from "./errors.js";
 import { join, type Joined, type JoinOptions, type JoinType, type Queryable } from "./join.js";
@@ -76,6 +77,9 @@ export class Model<S extends Schema = Schema> {
         }
         f = { ...f, computed: true }; // the library writes it, nobody else does
       }
+      if (f.dropdownFrom && (f.type !== "string" || f.computed || f.enum)) {
+        throw new GSheetError("SCHEMA", `[${name}] "${key}": dropdownFrom needs a plain string field (not computed, formula or enum)`);
+      }
       if (f.auto && f.type !== "date") {
         throw new GSheetError("SCHEMA", `[${name}] "${key}": auto needs a date field`);
       }
@@ -95,13 +99,12 @@ export class Model<S extends Schema = Schema> {
     this.autoFields = Object.keys(this.fields).filter((k) => this.fields[k]!.auto);
     this.computedFields = Object.keys(this.fields).filter((k) => this.fields[k]!.computed);
     this.formulaFields = Object.keys(this.fields).filter((k) => this.fields[k]!.formula !== undefined);
-    this.columns = [
-      { name: this.idColumn, type: "string" },
-      // computed columns belong to the sheet; formula columns are written by the library, so they are created too
-      ...Object.entries(this.fields)
-        .filter(([, f]) => !f.computed || f.formula !== undefined)
-        .map(([n, f]) => ({ name: n, type: f.type, enum: f.enum })),
-    ];
+    const idSpec: ColumnSpec = { name: this.idColumn, type: "string" };
+    // computed columns belong to the sheet; formula columns are written by the library, so they are created too
+    const fieldSpecs: ColumnSpec[] = Object.entries(this.fields)
+      .filter(([, f]) => !f.computed || f.formula !== undefined)
+      .map(([n, f]) => ({ name: n, type: f.type, enum: f.enum, dropdownFrom: f.dropdownFrom }));
+    this.columns = opts.idPosition === "last" ? [...fieldSpecs, idSpec] : [idSpec, ...fieldSpecs];
     this.types = new Map<string, FieldType>([
       [this.idColumn, "string"],
       ...Object.entries(this.fields).map(([n, f]) => [n, f.type] as [string, FieldType]),
@@ -131,7 +134,7 @@ export class Model<S extends Schema = Schema> {
     const o = this.opts;
     const expected = this.columns.map((c) => c.name);
     const computed = this.computedFields.filter((k) => this.fields[k]!.formula === undefined);
-    const absent: StructureCheck = { model: this.name, source: null, missing: expected, missingComputed: computed, extra: [], ok: false };
+    const absent: StructureCheck = { model: this.name, source: null, missing: expected, missingComputed: computed, extra: [], ok: false, ordered: false };
     let driver = o.driver;
     if (!driver) {
       try {
@@ -152,6 +155,7 @@ export class Model<S extends Schema = Schema> {
     }
     const header = await driver.currentHeader();
     if (header === null) return absent;
+    const order = this.orderFor(header);
     const known = new Set([...expected, ...this.computedFields]);
     const missing = expected.filter((c) => !header.includes(c));
     return {
@@ -161,7 +165,36 @@ export class Model<S extends Schema = Schema> {
       missingComputed: computed.filter((c) => !header.includes(c)),
       extra: header.filter((c) => c && !known.has(c)),
       ok: missing.length === 0,
+      ordered: moveColumnRequests(0, 0, header, order).requests.length === 0,
     };
+  }
+
+  /**
+   * The column order of the schema: the fields as declared (computed ones too), then columns the
+   * schema does not know, with the id column first or last (`idPosition`).
+   */
+  private orderFor(header: string[]): string[] {
+    const fields = Object.keys(this.fields);
+    const known = new Set([this.idColumn, ...fields]);
+    const extras = header.filter((c) => c && !known.has(c));
+    return this.opts.idPosition === "last" ? [...fields, ...extras, this.idColumn] : [this.idColumn, ...fields, ...extras];
+  }
+
+  /**
+   * Moves the columns into schema order (see `orderFor`) and returns the new header. Data, formulas
+   * and references to the columns move with them; nothing is deleted. Needs `migrate` on.
+   */
+  async arrange(): Promise<string[]> {
+    await this.sync();
+    const driver = this.driver!;
+    if (this.opts.migrate === false) {
+      throw new GSheetError("CONFIG", `[${this.name}] arrange() changes the sheet: it needs migrate on`);
+    }
+    if (!driver.arrange) throw new GSheetError("CONFIG", `[${this.name}] this driver cannot arrange columns`);
+    this.header = await driver.arrange(this.orderFor(this.header));
+    this.formulas = new Map(this.formulaFields.map((k) => [k, this.compileFormula(k, this.fields[k]!.formula!)]));
+    this.invalidate();
+    return this.header;
   }
 
   /** Connects, creates the tab/table if allowed and adds missing columns. Runs automatically. */

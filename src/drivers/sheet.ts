@@ -1,6 +1,7 @@
 import { colLetter, quoteSheet } from "../a1.js";
 import type { SheetsApiLike } from "../client.js";
 import { GSheetError } from "../errors.js";
+import { moveColumnRequests } from "./arrange.js";
 import { ROW_BUFFER, addColumnsRequest, addRowsRequest, isGridError } from "./grow.js";
 import { isFormula, valueRanges, type Cell, type ColumnSpec, type DateFormat, type Driver, type RawRow, type RowUpdate } from "./driver.js";
 
@@ -81,6 +82,16 @@ export class SheetDriver implements Driver {
     }
     this.width = header.length;
     return header;
+  }
+
+  async arrange(order: string[]): Promise<string[]> {
+    const header = (await this.currentHeader()) ?? [];
+    if (this.sheetId === undefined) {
+      this.sheetId = (await this.api.listSheets()).find((s) => s.title === this.cfg.tabName)?.sheetId;
+    }
+    const { requests, header: next } = moveColumnRequests(this.sheetId!, 0, header, order);
+    if (requests.length) await this.api.batchUpdate(requests);
+    return next;
   }
 
   async read(): Promise<RawRow[]> {

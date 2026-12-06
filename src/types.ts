@@ -13,6 +13,8 @@ export interface StructureCheck {
   extra: string[];
   /** True when the storage exists and nothing is missing. */
   ok: boolean;
+  /** False when the columns are not in schema order (see `idPosition` and `model.arrange()`). */
+  ordered: boolean;
 }
 
 export type FieldType = "string" | "number" | "boolean" | "date" | "json";
@@ -25,6 +27,13 @@ export interface FieldDef {
   default?: unknown;
   /** string fields only. Validated on write; becomes a dropdown column in Table mode. */
   enum?: readonly string[];
+  /**
+   * string fields only, Table mode only. The column becomes a dropdown of the values in a column of
+   * another Table in the same spreadsheet, for example `{ table: "category", column: "name" }`, so a
+   * person editing the sheet picks a name instead of typing an id. Set when the model connects (with
+   * `migrate` on) and kept in step if the other column moves. The value is not checked on write.
+   */
+  dropdownFrom?: { table: string; column: string };
   /**
    * date fields only. Filled in by the library:
    * "create": set to now when the row is created.
@@ -157,6 +166,11 @@ export interface ModelOptions {
    * Default `crypto.randomUUID()` (UUID v4). Pass for example uuid's `v7` for ids that sort by creation time.
    */
   generateId?: () => string;
+  /**
+   * Where the id column goes when the library creates the Table or tab, and when `model.arrange()`
+   * orders the columns. "first" (default) or "last", to keep the columns people read on the left.
+   */
+  idPosition?: "first" | "last";
   /** In-memory read cache. Writes always read fresh and invalidate it. */
   cache?: { ttlMs: number } | false;
   /** Custom storage driver (mainly for tests, see "gsheet-orm/testing"). */
