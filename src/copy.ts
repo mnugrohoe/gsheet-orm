@@ -108,6 +108,24 @@ export async function copySheets(src: SheetsApi, dst: SheetsApi, opts: CopySheet
     })),
   ]);
 
+  // Google names a copied Table "<name>_2" while a Table of that name exists, which is the case for the tab
+  // it replaces: once that tab is gone, each copied Table gets its source name back, so formulas find it.
+  const after = await dst.listSheets();
+  const taken = new Set(after.flatMap((s) => s.tables.map((t) => t.name)));
+  const names = copies.flatMap((c) => {
+    const source = srcSheets.find((s) => s.sheetId === c.srcId)?.tables ?? [];
+    const copied = after.find((s) => s.sheetId === c.sheetId)?.tables ?? [];
+    return copied.flatMap((t) => {
+      const name = source.find(
+        (s) => s.range.startRowIndex === t.range.startRowIndex && s.range.startColumnIndex === t.range.startColumnIndex,
+      )?.name;
+      if (!name || name === t.name || taken.has(name)) return [];
+      taken.add(name);
+      return [{ updateTable: { table: { tableId: t.tableId, name }, fields: "name" } }];
+    });
+  });
+  if (names.length) await dst.batchUpdate(names);
+
   // 2. formulas, from the source text; a renamed tab is renamed in them too
   const renames: [string, string][] = copies
     .filter((c) => c.title !== c.sheet)

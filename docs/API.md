@@ -127,7 +127,7 @@ const result = await db.copySheets({
 // { sheets: [{ title, sheetId }], formulas: 164, skippedCharts: [{ sheet, reason }] }
 ```
 
-- Tabs in one call are copied together: formulas, charts and pivot tables that point from one to another keep working, also when you rename them with `title`.
+- Tabs in one call are copied together: formulas, charts and pivot tables that point from one to another keep working, also when you rename them with `title`. A Table on a copied tab keeps its name; when the tab it replaces held a Table of the same name, Google would call the copy `<name>_2`, so `copySheets` names it back.
 - Formulas are written as typed, in the source spreadsheet's locale (`;` or `,` between arguments). Copy between spreadsheets with the same locale.
 - A chart that reads only its own tab is kept as Google copied it. A chart that reads another tab is rebuilt with the sheet ids mapped (copied tabs and `sheetMap`). One Google cannot describe through the API, or that reads a tab you did not map, is listed in `skippedCharts`.
 - Pivot tables get the same sheet id mapping; `pivot` can change the rest, for example the column offsets when the source table has other columns.

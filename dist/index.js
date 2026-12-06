@@ -291,6 +291,21 @@ async function copySheets(src, dst, opts) {
       }
     }))
   ]);
+  const after = await dst.listSheets();
+  const taken = new Set(after.flatMap((s) => s.tables.map((t) => t.name)));
+  const names = copies.flatMap((c) => {
+    const source = srcSheets.find((s) => s.sheetId === c.srcId)?.tables ?? [];
+    const copied = after.find((s) => s.sheetId === c.sheetId)?.tables ?? [];
+    return copied.flatMap((t) => {
+      const name = source.find(
+        (s) => s.range.startRowIndex === t.range.startRowIndex && s.range.startColumnIndex === t.range.startColumnIndex
+      )?.name;
+      if (!name || name === t.name || taken.has(name)) return [];
+      taken.add(name);
+      return [{ updateTable: { table: { tableId: t.tableId, name }, fields: "name" } }];
+    });
+  });
+  if (names.length) await dst.batchUpdate(names);
   const renames = copies.filter((c) => c.title !== c.sheet).flatMap((c) => [[`${quoteSheet(c.sheet)}!`, `${quoteSheet(c.title)}!`], [`${c.sheet}!`, `${quoteSheet(c.title)}!`]]);
   let formulas = 0;
   for (const c of copies) {

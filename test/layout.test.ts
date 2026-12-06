@@ -277,6 +277,23 @@ describe("copySheets", () => {
     ]);
   });
 
+  it("gives a copied Table its source name back once the tab it replaces is gone", async () => {
+    const range = (row: number) => ({ sheetId: 0, startRowIndex: row, endRowIndex: row + 5, startColumnIndex: 2, endColumnIndex: 4 });
+    const table = (name: string, row: number) => ({ tableId: name, name, sheetTitle: "x", range: range(row), columnProperties: [], hasFooter: false });
+    const src = fake("src", [{ sheetId: 1, title: "data", tables: [table("Cash", 29), table("Other", 70)] }], {
+      getFormulas: async () => [],
+      sheetDetails: async () => ({ properties: {}, charts: [], pivots: [] }),
+    });
+    // the copy (100) holds Cash_2, and Other where a Table named Other already lives elsewhere
+    const dst = fake("dst", [
+      { sheetId: 100, title: "Copy of data", tables: [table("Cash_2", 29), table("Other_2", 70)] },
+      { sheetId: 7, title: "keep", tables: [table("Other", 0)] },
+    ]);
+    await copySheets(src, dst, { from: "src", sheets: ["data"] });
+    const renames = dst.log.flatMap((l) => (l.op === "batchUpdate" ? l.args : [])).filter((r: any) => r.updateTable);
+    expect(renames).toEqual([{ updateTable: { table: { tableId: "Cash_2", name: "Cash" }, fields: "name" } }]);
+  });
+
   it("refuses to replace a tab unless asked", async () => {
     const src = fake("src", [{ sheetId: 1, title: "Summary", tables: [] }]);
     const dst = fake("dst", [{ sheetId: 60, title: "Summary", tables: [] }]);
