@@ -28,6 +28,12 @@ export interface CopySheetsOptions {
    * column offsets. Sheet ids are already mapped. Return null to leave that pivot table out.
    */
   pivot?: (pivotTable: any, at: { sheet: string; row: number; column: number }) => any | null;
+  /**
+   * Rewrites a chart that reads another tab before it is rebuilt, for example to point a series at other
+   * columns. Gets `{ spec, position }` with sheet ids already mapped, and `at.title(sheetId)`, the title
+   * of a destination tab. Return null to leave the chart as Google copied it.
+   */
+  chart?: (chart: any, at: { sheet: string; title: (sheetId: number) => string | undefined }) => any | null;
   /** Replace a tab with the same title in the destination. Default false: such a tab is an error. */
   overwrite?: boolean;
 }
@@ -156,6 +162,8 @@ export async function copySheets(src: SheetsApi, dst: SheetsApi, opts: CopySheet
   //    source with sheet ids mapped. The copy of a chart sits where the source chart sits, which pairs them.
   const skippedCharts: CopySheetsResult["skippedCharts"] = [];
   const now = await dst.listSheetCharts();
+  const titles = new Map<number, string>(dstSheets.map((d) => [d.sheetId, d.title]));
+  for (const c of copies) titles.set(c.sheetId, c.title);
   for (const c of copies) {
     const copied = now.get(c.sheetId) ?? [];
     for (const chart of c.details.charts) {
@@ -164,9 +172,12 @@ export async function copySheets(src: SheetsApi, dst: SheetsApi, opts: CopySheet
       const twin = copied.find((x) => samePlace(x.position, position));
       try {
         if (!rest.spec || !Object.keys(rest.spec).length) throw new Error("Google does not describe this chart type, so it cannot be rebuilt");
+        const mapped = remapIds({ ...rest, position }, ids);
+        const next = opts.chart ? opts.chart(mapped, { sheet: c.sheet, title: (id) => titles.get(id) }) : mapped;
+        if (!next) continue;
         await dst.batchUpdate([
           ...(twin ? [{ deleteEmbeddedObject: { objectId: twin.chartId } }] : []),
-          { addChart: { chart: remapIds({ ...rest, position }, ids) } },
+          { addChart: { chart: addable(next) } },
         ]);
       } catch (e) {
         skippedCharts.push({ sheet: c.title, reason: e instanceof Error ? e.message : String(e) });
@@ -175,6 +186,15 @@ export async function copySheets(src: SheetsApi, dst: SheetsApi, opts: CopySheet
   }
 
   return { sheets: copies.map((c) => ({ title: c.title, sheetId: c.sheetId })), formulas, skippedCharts };
+}
+
+/** Google returns `lineSmoothing` on any basic chart, but refuses it on add unless the chart draws lines. */
+const SMOOTH = new Set(["LINE", "COMBO", "SCATTER"]);
+function addable(chart: any): any {
+  const basic = chart?.spec?.basicChart;
+  if (!basic || !("lineSmoothing" in basic) || SMOOTH.has(basic.chartType)) return chart;
+  const { lineSmoothing: _drop, ...rest } = basic;
+  return { ...chart, spec: { ...chart.spec, basicChart: rest } };
 }
 
 /** True when a chart reads a range on a tab other than its own. */

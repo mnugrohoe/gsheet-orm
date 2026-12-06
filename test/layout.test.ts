@@ -243,6 +243,40 @@ describe("copySheets", () => {
     expect(result.skippedCharts).toEqual([{ sheet: "Account Summary", reason: "bad chart" }]);
   });
 
+  it("lets a hook rewrite or keep a rebuilt chart, and drops lineSmoothing Google refuses", async () => {
+    const chart = (title: string, chartType: string) => ({
+      chartId: 5,
+      spec: { title, basicChart: { chartType, lineSmoothing: true, src: { sheetId: 2, startColumnIndex: 3 } } },
+      position: { overlayPosition: { anchorCell: { sheetId: 1, rowIndex: 2 } } },
+    });
+    const src = fake("src", [
+      { sheetId: 1, title: "Summary", tables: [] },
+      { sheetId: 2, title: "Account", tables: [] },
+    ], {
+      getFormulas: async () => [],
+      sheetDetails: async () => ({ properties: {}, charts: [chart("area", "AREA"), chart("line", "LINE"), chart("keep", "BAR")], pivots: [] }),
+    });
+    const dst = fake("dst", [{ sheetId: 50, title: "account", tables: [] }]);
+    const seen: string[] = [];
+    await copySheets(src, dst, {
+      from: "src",
+      sheets: ["Summary"],
+      sheetMap: { Account: "account" },
+      chart: (c, at) => {
+        seen.push(`${at.sheet}:${at.title(c.spec.basicChart.src.sheetId)}`);
+        if (c.spec.title === "keep") return null;
+        c.spec.basicChart.src.startColumnIndex = 5;
+        return c;
+      },
+    });
+    expect(seen).toEqual(["Summary:account", "Summary:account", "Summary:account"]);
+    const added = dst.log.flatMap((l) => (l.op === "batchUpdate" ? l.args : [])).filter((r: any) => r.addChart).map((r: any) => r.addChart.chart.spec);
+    expect(added).toEqual([
+      { title: "area", basicChart: { chartType: "AREA", src: { sheetId: 50, startColumnIndex: 5 } } },
+      { title: "line", basicChart: { chartType: "LINE", lineSmoothing: true, src: { sheetId: 50, startColumnIndex: 5 } } },
+    ]);
+  });
+
   it("refuses to replace a tab unless asked", async () => {
     const src = fake("src", [{ sheetId: 1, title: "Summary", tables: [] }]);
     const dst = fake("dst", [{ sheetId: 60, title: "Summary", tables: [] }]);

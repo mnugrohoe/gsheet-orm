@@ -370,6 +370,8 @@ async function copySheets(src, dst, opts) {
   }
   const skippedCharts = [];
   const now = await dst.listSheetCharts();
+  const titles = new Map(dstSheets.map((d) => [d.sheetId, d.title]));
+  for (const c of copies) titles.set(c.sheetId, c.title);
   for (const c of copies) {
     const copied = now.get(c.sheetId) ?? [];
     for (const chart of c.details.charts) {
@@ -378,9 +380,12 @@ async function copySheets(src, dst, opts) {
       const twin = copied.find((x) => samePlace(x.position, position));
       try {
         if (!rest.spec || !Object.keys(rest.spec).length) throw new Error("Google does not describe this chart type, so it cannot be rebuilt");
+        const mapped = remapIds({ ...rest, position }, ids);
+        const next = opts.chart ? opts.chart(mapped, { sheet: c.sheet, title: (id) => titles.get(id) }) : mapped;
+        if (!next) continue;
         await dst.batchUpdate([
           ...twin ? [{ deleteEmbeddedObject: { objectId: twin.chartId } }] : [],
-          { addChart: { chart: remapIds({ ...rest, position }, ids) } }
+          { addChart: { chart: addable(next) } }
         ]);
       } catch (e) {
         skippedCharts.push({ sheet: c.title, reason: e instanceof Error ? e.message : String(e) });
@@ -388,6 +393,13 @@ async function copySheets(src, dst, opts) {
     }
   }
   return { sheets: copies.map((c) => ({ title: c.title, sheetId: c.sheetId })), formulas, skippedCharts };
+}
+var SMOOTH = /* @__PURE__ */ new Set(["LINE", "COMBO", "SCATTER"]);
+function addable(chart) {
+  const basic = chart?.spec?.basicChart;
+  if (!basic || !("lineSmoothing" in basic) || SMOOTH.has(basic.chartType)) return chart;
+  const { lineSmoothing: _drop, ...rest } = basic;
+  return { ...chart, spec: { ...chart.spec, basicChart: rest } };
 }
 function readsOtherSheets(chart, own) {
   let found = false;

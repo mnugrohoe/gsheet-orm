@@ -121,6 +121,7 @@ const result = await db.copySheets({
   ],
   sheetMap: { Transaction: "transaction" }, // tabs not copied, read by charts and pivot tables
   pivot: (pivotTable, at) => pivotTable,    // optional: rewrite a pivot table (return null to leave it out)
+  chart: (chart, at) => chart,              // optional: rewrite a rebuilt chart (return null to keep Google's copy)
   overwrite: true,                          // replace tabs of the same title (default: SCHEMA error)
 });
 // { sheets: [{ title, sheetId }], formulas: 164, skippedCharts: [{ sheet, reason }] }
@@ -130,6 +131,7 @@ const result = await db.copySheets({
 - Formulas are written as typed, in the source spreadsheet's locale (`;` or `,` between arguments). Copy between spreadsheets with the same locale.
 - A chart that reads only its own tab is kept as Google copied it. A chart that reads another tab is rebuilt with the sheet ids mapped (copied tabs and `sheetMap`). One Google cannot describe through the API, or that reads a tab you did not map, is listed in `skippedCharts`.
 - Pivot tables get the same sheet id mapping; `pivot` can change the rest, for example the column offsets when the source table has other columns.
+- `chart` gets each chart that is rebuilt, as `{ spec, position }` with sheet ids mapped, and `at.title(sheetId)` to tell which destination tab a range is on. Use it to point a series at other columns. `lineSmoothing`, which Google returns on every basic chart but refuses on area, column and bar charts, is dropped before the chart is added.
 
 ### `db.apiFor(spreadsheetId)` and `db.api`
 

@@ -140,6 +140,15 @@ interface CopySheetsOptions {
         row: number;
         column: number;
     }) => any | null;
+    /**
+     * Rewrites a chart that reads another tab before it is rebuilt, for example to point a series at other
+     * columns. Gets `{ spec, position }` with sheet ids already mapped, and `at.title(sheetId)`, the title
+     * of a destination tab. Return null to leave the chart as Google copied it.
+     */
+    chart?: (chart: any, at: {
+        sheet: string;
+        title: (sheetId: number) => string | undefined;
+    }) => any | null;
     /** Replace a tab with the same title in the destination. Default false: such a tab is an error. */
     overwrite?: boolean;
 }
