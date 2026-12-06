@@ -17,6 +17,12 @@ interface ClientOptions {
         retries?: number;
         baseDelayMs?: number;
     } | false;
+    /**
+     * Stop waiting for one API request after this many milliseconds. Default 60000; `false` waits as long
+     * as Google takes. A request that times out is not retried (a write may still have landed) and throws
+     * GSheetError API.
+     */
+    timeoutMs?: number | false;
 }
 interface TableRange {
     sheetId: number;

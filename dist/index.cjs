@@ -49,6 +49,11 @@ var GSheetError = class extends Error {
 };
 
 // src/client.ts
+var DEFAULT_TIMEOUT_MS = 6e4;
+function isTimeout(err) {
+  if (err?.code === "ETIMEDOUT") return false;
+  return err?.name === "TimeoutError" || err?.name === "AbortError" || /\btimed? ?out\b|timeout of \d+/i.test(String(err?.message ?? ""));
+}
 var RETRYABLE = /* @__PURE__ */ new Set([408, 429, 500, 502, 503, 504]);
 function statusOf(err) {
   const s = err?.response?.status ?? err?.status ?? err?.code;
@@ -84,7 +89,8 @@ function lazySheets(opts) {
         scopes: ["https://www.googleapis.com/auth/spreadsheets"]
       });
     }
-    api = (0, import_sheets.sheets)({ version: "v4", auth: authClient });
+    const timeout = opts.timeoutMs === false ? void 0 : opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    api = (0, import_sheets.sheets)({ version: "v4", auth: authClient, ...timeout ? { timeout } : {} });
     return api;
   };
 }
@@ -116,6 +122,11 @@ var SheetsApi = class {
         return await fn();
       } catch (err) {
         if (err instanceof GSheetError) throw err;
+        if (isTimeout(err)) {
+          throw new GSheetError("API", "Google Sheets did not answer in time; the request may still have been applied", {
+            cause: err
+          });
+        }
         const status = statusOf(err);
         const network = ["ECONNRESET", "ETIMEDOUT", "EAI_AGAIN"].includes(err?.code);
         if (attempt < this.retries && (status && RETRYABLE.has(status) || network)) {

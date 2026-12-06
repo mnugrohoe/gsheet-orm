@@ -25,6 +25,7 @@ const db = new GSheetDB({
 - With no options it reads `GOOGLE_SERVICE_ACCOUNT_EMAIL` and `GOOGLE_PRIVATE_KEY`. A literal `\n` in the key is turned into a newline.
 - Server code only. The service account key never reaches the browser.
 - Share the spreadsheet with the service account email, or every call fails with `API`.
+- One request waits at most `timeoutMs` (default 60000, `false` for no limit). A timeout throws `API` and is not retried: a write may still have landed, so read before writing again.
 
 ## Schema
 

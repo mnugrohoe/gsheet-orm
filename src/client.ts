@@ -10,6 +10,21 @@ export interface ClientOptions {
   auth?: unknown;
   /** Retry on 429 / 5xx with exponential backoff. Default { retries: 4, baseDelayMs: 500 }. */
   retry?: { retries?: number; baseDelayMs?: number } | false;
+  /**
+   * Stop waiting for one API request after this many milliseconds. Default 60000; `false` waits as long
+   * as Google takes. A request that times out is not retried (a write may still have landed) and throws
+   * GSheetError API.
+   */
+  timeoutMs?: number | false;
+}
+
+/** The default of `ClientOptions.timeoutMs`. */
+export const DEFAULT_TIMEOUT_MS = 60_000;
+
+/** Whether an error is a request that ran out of time (a reset connection is retried instead). */
+export function isTimeout(err: any): boolean {
+  if (err?.code === "ETIMEDOUT") return false;
+  return err?.name === "TimeoutError" || err?.name === "AbortError" || /\btimed? ?out\b|timeout of \d+/i.test(String(err?.message ?? ""));
 }
 
 export interface TableRange {
@@ -83,7 +98,7 @@ export function retryDelay(status: number | undefined, err: any, attempt: number
 export type SheetsGetter = () => sheets_v4.Sheets;
 
 /** Builds the Google client once and shares it, so many spreadsheets reuse one login. */
-export function lazySheets(opts: Pick<ClientOptions, "credentials" | "auth">): SheetsGetter {
+export function lazySheets(opts: Pick<ClientOptions, "credentials" | "auth" | "timeoutMs">): SheetsGetter {
   let api: sheets_v4.Sheets | undefined;
   return () => {
     if (api) return api;
@@ -103,7 +118,8 @@ export function lazySheets(opts: Pick<ClientOptions, "credentials" | "auth">): S
         scopes: ["https://www.googleapis.com/auth/spreadsheets"],
       });
     }
-    api = createSheets({ version: "v4", auth: authClient as any });
+    const timeout = opts.timeoutMs === false ? undefined : (opts.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+    api = createSheets({ version: "v4", auth: authClient as any, ...(timeout ? { timeout } : {}) });
     return api;
   };
 }
@@ -140,6 +156,11 @@ export class SheetsApi implements SheetsApiLike {
         return await fn();
       } catch (err: any) {
         if (err instanceof GSheetError) throw err; // e.g. CONFIG: never retry or re-wrap
+        if (isTimeout(err)) {
+          throw new GSheetError("API", "Google Sheets did not answer in time; the request may still have been applied", {
+            cause: err,
+          });
+        }
         const status = statusOf(err);
         const network = ["ECONNRESET", "ETIMEDOUT", "EAI_AGAIN"].includes(err?.code);
         if (attempt < this.retries && ((status && RETRYABLE.has(status)) || network)) {
