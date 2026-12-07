@@ -29,6 +29,14 @@ interface ClientOptions {
      * thrown here is ignored.
      */
     onRequest?: (event: RequestEvent) => void;
+    /**
+     * Reuse a spreadsheet's layout (its tabs and Tables, one `listSheets` read) for this many milliseconds.
+     * Every read of a Table needs the layout, since its row range grows, so a job that reads many Tables of one
+     * spreadsheet spends most of its read quota on it. Any write through this client forgets the layout at
+     * once; a hand edit that adds or moves rows can be missed for up to this long. Default 0: fetched on
+     * every read, though reads running at the same time share one request.
+     */
+    metaTtlMs?: number;
 }
 /** One HTTP request to the Sheets API, as `ClientOptions.onRequest` sees it. */
 interface RequestEvent {
@@ -95,6 +103,8 @@ declare class SheetsApi implements SheetsApiLike {
     private retries;
     private baseDelayMs;
     private onRequest;
+    private metaTtlMs;
+    private layout?;
     constructor(opts: ClientOptions & {
         spreadsheetId: string;
     }, shared?: SheetsGetter);
@@ -102,6 +112,7 @@ declare class SheetsApi implements SheetsApiLike {
     private get api();
     private call;
     listSheets(): Promise<SheetMeta[]>;
+    private fetchSheets;
     batchUpdate(requests: unknown[]): Promise<any>;
     getValues(range: string): Promise<unknown[][]>;
     updateValues(range: string, values: unknown[][]): Promise<void>;

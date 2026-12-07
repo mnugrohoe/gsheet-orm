@@ -22,6 +22,14 @@ export interface ClientOptions {
    * thrown here is ignored.
    */
   onRequest?: (event: RequestEvent) => void;
+  /**
+   * Reuse a spreadsheet's layout (its tabs and Tables, one `listSheets` read) for this many milliseconds.
+   * Every read of a Table needs the layout, since its row range grows, so a job that reads many Tables of one
+   * spreadsheet spends most of its read quota on it. Any write through this client forgets the layout at
+   * once; a hand edit that adds or moves rows can be missed for up to this long. Default 0: fetched on
+   * every read, though reads running at the same time share one request.
+   */
+  metaTtlMs?: number;
 }
 
 /** One HTTP request to the Sheets API, as `ClientOptions.onRequest` sees it. */
@@ -159,6 +167,8 @@ export class SheetsApi implements SheetsApiLike {
   private retries: number;
   private baseDelayMs: number;
   private onRequest: ClientOptions["onRequest"];
+  private metaTtlMs: number;
+  private layout?: { at: number; done: boolean; value: Promise<SheetMeta[]> };
 
   constructor(opts: ClientOptions & { spreadsheetId: string }, shared?: SheetsGetter) {
     this.spreadsheetId = opts.spreadsheetId;
@@ -167,6 +177,7 @@ export class SheetsApi implements SheetsApiLike {
     this.retries = r.retries ?? 4;
     this.baseDelayMs = (r as any).baseDelayMs ?? 500;
     this.onRequest = opts.onRequest;
+    this.metaTtlMs = opts.metaTtlMs ?? 0;
   }
 
   private report(method: string, kind: "read" | "write", attempt: number, status: number | undefined, start: number): void {
@@ -183,6 +194,8 @@ export class SheetsApi implements SheetsApiLike {
   }
 
   private async call<T>(method: string, kind: "read" | "write", fn: () => Promise<T>): Promise<T> {
+    // a write may change the layout: the next read fetches it again
+    if (kind === "write") this.layout = undefined;
     for (let attempt = 0; ; attempt++) {
       const start = Date.now();
       try {
@@ -211,6 +224,22 @@ export class SheetsApi implements SheetsApiLike {
   }
 
   async listSheets(): Promise<SheetMeta[]> {
+    const cached = this.layout;
+    if (cached && (!cached.done || Date.now() - cached.at < this.metaTtlMs)) return structuredClone(await cached.value);
+    const entry = { at: Date.now(), done: false, value: this.fetchSheets() };
+    this.layout = entry;
+    try {
+      const value = await entry.value;
+      entry.done = true;
+      entry.at = Date.now();
+      return structuredClone(value);
+    } catch (err) {
+      if (this.layout === entry) this.layout = undefined;
+      throw err;
+    }
+  }
+
+  private async fetchSheets(): Promise<SheetMeta[]> {
     const res = await this.call("listSheets", "read", () =>
       this.api.spreadsheets.get({
         spreadsheetId: this.spreadsheetId,

@@ -74,6 +74,8 @@ var SheetsApi = class {
   retries;
   baseDelayMs;
   onRequest;
+  metaTtlMs;
+  layout;
   constructor(opts, shared) {
     this.spreadsheetId = opts.spreadsheetId;
     this.getSheets = shared ?? lazySheets(opts);
@@ -81,6 +83,7 @@ var SheetsApi = class {
     this.retries = r.retries ?? 4;
     this.baseDelayMs = r.baseDelayMs ?? 500;
     this.onRequest = opts.onRequest;
+    this.metaTtlMs = opts.metaTtlMs ?? 0;
   }
   report(method, kind, attempt, status, start) {
     if (!this.onRequest) return;
@@ -93,6 +96,7 @@ var SheetsApi = class {
     return this.getSheets();
   }
   async call(method, kind, fn) {
+    if (kind === "write") this.layout = void 0;
     for (let attempt = 0; ; attempt++) {
       const start = Date.now();
       try {
@@ -120,6 +124,21 @@ var SheetsApi = class {
     }
   }
   async listSheets() {
+    const cached = this.layout;
+    if (cached && (!cached.done || Date.now() - cached.at < this.metaTtlMs)) return structuredClone(await cached.value);
+    const entry = { at: Date.now(), done: false, value: this.fetchSheets() };
+    this.layout = entry;
+    try {
+      const value = await entry.value;
+      entry.done = true;
+      entry.at = Date.now();
+      return structuredClone(value);
+    } catch (err) {
+      if (this.layout === entry) this.layout = void 0;
+      throw err;
+    }
+  }
+  async fetchSheets() {
     const res = await this.call(
       "listSheets",
       "read",

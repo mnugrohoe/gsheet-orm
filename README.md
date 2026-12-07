@@ -52,7 +52,7 @@ await Item.delete({ status: "retired" }); // returns how many rows were removed
 1. Create a Google Cloud service account and enable the Google Sheets API.
 2. Share your spreadsheet (every spreadsheet, if you shard) with the service account email (Editor).
 3. Set `GOOGLE_SERVICE_ACCOUNT_EMAIL` and `GOOGLE_PRIVATE_KEY` (literal `\n` in the key is handled), or pass `credentials` / `auth` to `GSheetDB`.
-4. Optional: `timeoutMs` (default 60000) stops waiting for one Google request after that long, `retry` sets the retries on quota and server errors, and `onRequest` is called after every Google request (retries too), to count reads and writes against the per-minute quota or watch for 429s. See [docs/API.md](docs/API.md).
+4. Optional: `timeoutMs` (default 60000) stops waiting for one Google request after that long, `retry` sets the retries on quota and server errors, `metaTtlMs` reuses a spreadsheet's layout for a few seconds (most reads of a job that walks many Tables are layout reads), and `onRequest` is called after every Google request (retries too), to count reads and writes against the per-minute quota or watch for 429s. See [docs/API.md](docs/API.md).
 
 ## Table first, sheet as fallback
 

@@ -26,6 +26,7 @@ const db = new GSheetDB({
 - Server code only. The service account key never reaches the browser.
 - Share the spreadsheet with the service account email, or every call fails with `API`.
 - `onRequest(event)` on the client sees every Google request, retries included: `{ spreadsheetId, method, kind: "read" | "write", attempt, status, ms }`. Use it to count reads against the 60-a-minute quota or log 429s; it cannot break a request.
+- `metaTtlMs` (default 0) reuses a spreadsheet's layout (`listSheets`, needed before every Table read) for that long; any write through the client clears it. Set a few seconds for jobs that read many Tables; a hand edit adding rows may be missed for that window.
 - One request waits at most `timeoutMs` (default 60000, `false` for no limit). A timeout throws `API` and is not retried: a write may still have landed, so read before writing again.
 
 ## Schema
