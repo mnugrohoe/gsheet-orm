@@ -23,6 +23,26 @@ interface ClientOptions {
      * GSheetError API.
      */
     timeoutMs?: number | false;
+    /**
+     * Called after every HTTP request to the Sheets API, retries included (each one counts against
+     * Google's per-minute quota): to count reads and writes, watch 429s, or time requests. An error
+     * thrown here is ignored.
+     */
+    onRequest?: (event: RequestEvent) => void;
+}
+/** One HTTP request to the Sheets API, as `ClientOptions.onRequest` sees it. */
+interface RequestEvent {
+    spreadsheetId: string;
+    /** The SheetsApi method, such as "getValues" or "batchUpdate". */
+    method: string;
+    /** Google counts read and write requests against separate per-minute quotas. */
+    kind: "read" | "write";
+    /** 0 for the first try, 1 for the first retry, and so on. */
+    attempt: number;
+    /** The HTTP status: 200 on success, 429 when over quota; undefined for a network error or a timeout. */
+    status: number | undefined;
+    /** How long the request took, in milliseconds. */
+    ms: number;
 }
 interface TableRange {
     sheetId: number;
@@ -74,9 +94,11 @@ declare class SheetsApi implements SheetsApiLike {
     private getSheets;
     private retries;
     private baseDelayMs;
+    private onRequest;
     constructor(opts: ClientOptions & {
         spreadsheetId: string;
     }, shared?: SheetsGetter);
+    private report;
     private get api();
     private call;
     listSheets(): Promise<SheetMeta[]>;
@@ -615,4 +637,4 @@ declare class SheetDriver implements Driver {
     remove(rowNums: number[]): Promise<void>;
 }
 
-export { Cell, type ClientOptions, ColumnSpec, type CopySheetsOptions, type CopySheetsResult, CreateInput, DateFormat, Driver, type ErrorCode, FindOptions, type FindPageOptions, GSheetDB, type GSheetDBOptions, GSheetError, type JoinOptions, type JoinType, type Joined, Model, ModelOptions, OrderBy, type Page, type PartitionedModelOptions, type Queryable, RawRow, Row, RowUpdate, SaveInput, Schema, type ShardDef, ShardedModel, type ShardedOptions, SheetDriver, type SheetMeta, SheetsApi, type SheetsApiLike, StructureCheck, TableDriver, type TableMeta, UpdateInput, Where, join, resolveDriver };
+export { Cell, type ClientOptions, ColumnSpec, type CopySheetsOptions, type CopySheetsResult, CreateInput, DateFormat, Driver, type ErrorCode, FindOptions, type FindPageOptions, GSheetDB, type GSheetDBOptions, GSheetError, type JoinOptions, type JoinType, type Joined, Model, ModelOptions, OrderBy, type Page, type PartitionedModelOptions, type Queryable, RawRow, type RequestEvent, Row, RowUpdate, SaveInput, Schema, type ShardDef, ShardedModel, type ShardedOptions, SheetDriver, type SheetMeta, SheetsApi, type SheetsApiLike, StructureCheck, TableDriver, type TableMeta, UpdateInput, Where, join, resolveDriver };

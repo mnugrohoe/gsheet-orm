@@ -8,7 +8,7 @@ export { resolveDriver } from "./drivers/resolve.js";
 export { TableDriver } from "./drivers/table.js";
 export { SheetDriver } from "./drivers/sheet.js";
 
-export type { ClientOptions, SheetsApiLike, SheetMeta, TableMeta } from "./client.js";
+export type { ClientOptions, RequestEvent, SheetsApiLike, SheetMeta, TableMeta } from "./client.js";
 export type { ErrorCode } from "./errors.js";
 export type { ShardDef, ShardedOptions, PartitionedModelOptions, FindPageOptions, Page } from "./sharded.js";
 export type { GSheetDBOptions } from "./db.js";

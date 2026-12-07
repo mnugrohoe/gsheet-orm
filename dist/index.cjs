@@ -106,22 +106,35 @@ var SheetsApi = class {
   getSheets;
   retries;
   baseDelayMs;
+  onRequest;
   constructor(opts, shared) {
     this.spreadsheetId = opts.spreadsheetId;
     this.getSheets = shared ?? lazySheets(opts);
     const r = opts.retry === false ? { retries: 0 } : opts.retry ?? {};
     this.retries = r.retries ?? 4;
     this.baseDelayMs = r.baseDelayMs ?? 500;
+    this.onRequest = opts.onRequest;
+  }
+  report(method, kind, attempt, status, start) {
+    if (!this.onRequest) return;
+    try {
+      this.onRequest({ spreadsheetId: this.spreadsheetId, method, kind, attempt, status, ms: Date.now() - start });
+    } catch {
+    }
   }
   get api() {
     return this.getSheets();
   }
-  async call(fn) {
+  async call(method, kind, fn) {
     for (let attempt = 0; ; attempt++) {
+      const start = Date.now();
       try {
-        return await fn();
+        const result = await fn();
+        this.report(method, kind, attempt, 200, start);
+        return result;
       } catch (err) {
         if (err instanceof GSheetError) throw err;
+        this.report(method, kind, attempt, statusOf(err), start);
         if (isTimeout(err)) {
           throw new GSheetError("API", "Google Sheets did not answer in time; the request may still have been applied", {
             cause: err
@@ -141,6 +154,8 @@ var SheetsApi = class {
   }
   async listSheets() {
     const res = await this.call(
+      "listSheets",
+      "read",
       () => this.api.spreadsheets.get({
         spreadsheetId: this.spreadsheetId,
         fields: "sheets(properties(sheetId,title,gridProperties(rowCount,columnCount)),tables)"
@@ -166,6 +181,8 @@ var SheetsApi = class {
   }
   async batchUpdate(requests) {
     const res = await this.call(
+      "batchUpdate",
+      "write",
       () => this.api.spreadsheets.batchUpdate({
         spreadsheetId: this.spreadsheetId,
         requestBody: { requests }
@@ -175,6 +192,8 @@ var SheetsApi = class {
   }
   async getValues(range) {
     const res = await this.call(
+      "getValues",
+      "read",
       () => this.api.spreadsheets.values.get({
         spreadsheetId: this.spreadsheetId,
         range,
@@ -185,6 +204,8 @@ var SheetsApi = class {
   }
   async updateValues(range, values) {
     await this.call(
+      "updateValues",
+      "write",
       () => this.api.spreadsheets.values.update({
         spreadsheetId: this.spreadsheetId,
         range,
@@ -196,6 +217,8 @@ var SheetsApi = class {
   async batchUpdateValues(data, input = "RAW") {
     if (!data.length) return;
     await this.call(
+      "batchUpdateValues",
+      "write",
       () => this.api.spreadsheets.values.batchUpdate({
         spreadsheetId: this.spreadsheetId,
         requestBody: { valueInputOption: input, data }
@@ -204,6 +227,8 @@ var SheetsApi = class {
   }
   async formulaMask(range) {
     const res = await this.call(
+      "formulaMask",
+      "read",
       () => this.api.spreadsheets.get({
         spreadsheetId: this.spreadsheetId,
         ranges: [range],
@@ -217,6 +242,8 @@ var SheetsApi = class {
   /** Copies one tab, with its formats and charts, to the end of another spreadsheet (copyTo). */
   async copySheetTo(sheetId, destinationSpreadsheetId) {
     const res = await this.call(
+      "copySheetTo",
+      "write",
       () => this.api.spreadsheets.sheets.copyTo({
         spreadsheetId: this.spreadsheetId,
         sheetId,
@@ -228,6 +255,8 @@ var SheetsApi = class {
   /** The charts on each tab (id and position), by sheet id. */
   async listSheetCharts() {
     const res = await this.call(
+      "listSheetCharts",
+      "read",
       () => this.api.spreadsheets.get({ spreadsheetId: this.spreadsheetId, fields: "sheets(properties.sheetId,charts(chartId,position))" })
     );
     return new Map(
@@ -237,6 +266,8 @@ var SheetsApi = class {
   /** A range as typed: formulas as text (in the spreadsheet's locale), other cells as their values. */
   async getFormulas(range) {
     const res = await this.call(
+      "getFormulas",
+      "read",
       () => this.api.spreadsheets.values.get({ spreadsheetId: this.spreadsheetId, range, valueRenderOption: "FORMULA" })
     );
     return res.data.values ?? [];
@@ -244,6 +275,8 @@ var SheetsApi = class {
   /** One tab's properties, charts and pivot tables (with the cell each pivot table starts in). */
   async sheetDetails(title) {
     const res = await this.call(
+      "sheetDetails",
+      "read",
       () => this.api.spreadsheets.get({
         spreadsheetId: this.spreadsheetId,
         ranges: [quoteTitle(title)],
@@ -264,6 +297,8 @@ var SheetsApi = class {
   }
   async appendValues(range, values) {
     await this.call(
+      "appendValues",
+      "write",
       () => this.api.spreadsheets.values.append({
         spreadsheetId: this.spreadsheetId,
         range,

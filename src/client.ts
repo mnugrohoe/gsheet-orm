@@ -16,6 +16,27 @@ export interface ClientOptions {
    * GSheetError API.
    */
   timeoutMs?: number | false;
+  /**
+   * Called after every HTTP request to the Sheets API, retries included (each one counts against
+   * Google's per-minute quota): to count reads and writes, watch 429s, or time requests. An error
+   * thrown here is ignored.
+   */
+  onRequest?: (event: RequestEvent) => void;
+}
+
+/** One HTTP request to the Sheets API, as `ClientOptions.onRequest` sees it. */
+export interface RequestEvent {
+  spreadsheetId: string;
+  /** The SheetsApi method, such as "getValues" or "batchUpdate". */
+  method: string;
+  /** Google counts read and write requests against separate per-minute quotas. */
+  kind: "read" | "write";
+  /** 0 for the first try, 1 for the first retry, and so on. */
+  attempt: number;
+  /** The HTTP status: 200 on success, 429 when over quota; undefined for a network error or a timeout. */
+  status: number | undefined;
+  /** How long the request took, in milliseconds. */
+  ms: number;
 }
 
 /** The default of `ClientOptions.timeoutMs`. */
@@ -137,6 +158,7 @@ export class SheetsApi implements SheetsApiLike {
   private getSheets: SheetsGetter;
   private retries: number;
   private baseDelayMs: number;
+  private onRequest: ClientOptions["onRequest"];
 
   constructor(opts: ClientOptions & { spreadsheetId: string }, shared?: SheetsGetter) {
     this.spreadsheetId = opts.spreadsheetId;
@@ -144,18 +166,32 @@ export class SheetsApi implements SheetsApiLike {
     const r = opts.retry === false ? { retries: 0 } : (opts.retry ?? {});
     this.retries = r.retries ?? 4;
     this.baseDelayMs = (r as any).baseDelayMs ?? 500;
+    this.onRequest = opts.onRequest;
+  }
+
+  private report(method: string, kind: "read" | "write", attempt: number, status: number | undefined, start: number): void {
+    if (!this.onRequest) return;
+    try {
+      this.onRequest({ spreadsheetId: this.spreadsheetId, method, kind, attempt, status, ms: Date.now() - start });
+    } catch {
+      // a counter must never break a request
+    }
   }
 
   private get api(): sheets_v4.Sheets {
     return this.getSheets();
   }
 
-  private async call<T>(fn: () => Promise<T>): Promise<T> {
+  private async call<T>(method: string, kind: "read" | "write", fn: () => Promise<T>): Promise<T> {
     for (let attempt = 0; ; attempt++) {
+      const start = Date.now();
       try {
-        return await fn();
+        const result = await fn();
+        this.report(method, kind, attempt, 200, start);
+        return result;
       } catch (err: any) {
         if (err instanceof GSheetError) throw err; // e.g. CONFIG: never retry or re-wrap
+        this.report(method, kind, attempt, statusOf(err), start);
         if (isTimeout(err)) {
           throw new GSheetError("API", "Google Sheets did not answer in time; the request may still have been applied", {
             cause: err,
@@ -175,7 +211,7 @@ export class SheetsApi implements SheetsApiLike {
   }
 
   async listSheets(): Promise<SheetMeta[]> {
-    const res = await this.call(() =>
+    const res = await this.call("listSheets", "read", () =>
       this.api.spreadsheets.get({
         spreadsheetId: this.spreadsheetId,
         fields: "sheets(properties(sheetId,title,gridProperties(rowCount,columnCount)),tables)",
@@ -201,7 +237,7 @@ export class SheetsApi implements SheetsApiLike {
   }
 
   async batchUpdate(requests: unknown[]): Promise<any> {
-    const res = await this.call(() =>
+    const res = await this.call("batchUpdate", "write", () =>
       this.api.spreadsheets.batchUpdate({
         spreadsheetId: this.spreadsheetId,
         requestBody: { requests: requests as any[] },
@@ -211,7 +247,7 @@ export class SheetsApi implements SheetsApiLike {
   }
 
   async getValues(range: string): Promise<unknown[][]> {
-    const res = await this.call(() =>
+    const res = await this.call("getValues", "read", () =>
       this.api.spreadsheets.values.get({
         spreadsheetId: this.spreadsheetId,
         range,
@@ -222,7 +258,7 @@ export class SheetsApi implements SheetsApiLike {
   }
 
   async updateValues(range: string, values: unknown[][]): Promise<void> {
-    await this.call(() =>
+    await this.call("updateValues", "write", () =>
       this.api.spreadsheets.values.update({
         spreadsheetId: this.spreadsheetId,
         range,
@@ -237,7 +273,7 @@ export class SheetsApi implements SheetsApiLike {
     input: "RAW" | "USER_ENTERED" = "RAW",
   ): Promise<void> {
     if (!data.length) return;
-    await this.call(() =>
+    await this.call("batchUpdateValues", "write", () =>
       this.api.spreadsheets.values.batchUpdate({
         spreadsheetId: this.spreadsheetId,
         requestBody: { valueInputOption: input, data: data as any[] },
@@ -246,7 +282,7 @@ export class SheetsApi implements SheetsApiLike {
   }
 
   async formulaMask(range: string): Promise<boolean[][]> {
-    const res = await this.call(() =>
+    const res = await this.call("formulaMask", "read", () =>
       this.api.spreadsheets.get({
         spreadsheetId: this.spreadsheetId,
         ranges: [range],
@@ -260,7 +296,7 @@ export class SheetsApi implements SheetsApiLike {
 
   /** Copies one tab, with its formats and charts, to the end of another spreadsheet (copyTo). */
   async copySheetTo(sheetId: number, destinationSpreadsheetId: string): Promise<{ sheetId: number; title: string }> {
-    const res = await this.call(() =>
+    const res = await this.call("copySheetTo", "write", () =>
       this.api.spreadsheets.sheets.copyTo({
         spreadsheetId: this.spreadsheetId,
         sheetId,
@@ -272,7 +308,7 @@ export class SheetsApi implements SheetsApiLike {
 
   /** The charts on each tab (id and position), by sheet id. */
   async listSheetCharts(): Promise<Map<number, { chartId: number; position: any }[]>> {
-    const res = await this.call(() =>
+    const res = await this.call("listSheetCharts", "read", () =>
       this.api.spreadsheets.get({ spreadsheetId: this.spreadsheetId, fields: "sheets(properties.sheetId,charts(chartId,position))" }),
     );
     return new Map(
@@ -282,7 +318,7 @@ export class SheetsApi implements SheetsApiLike {
 
   /** A range as typed: formulas as text (in the spreadsheet's locale), other cells as their values. */
   async getFormulas(range: string): Promise<unknown[][]> {
-    const res = await this.call(() =>
+    const res = await this.call("getFormulas", "read", () =>
       this.api.spreadsheets.values.get({ spreadsheetId: this.spreadsheetId, range, valueRenderOption: "FORMULA" }),
     );
     return (res.data.values as unknown[][] | undefined) ?? [];
@@ -294,7 +330,7 @@ export class SheetsApi implements SheetsApiLike {
     charts: any[];
     pivots: { row: number; column: number; pivotTable: any }[];
   }> {
-    const res = await this.call(() =>
+    const res = await this.call("sheetDetails", "read", () =>
       this.api.spreadsheets.get({
         spreadsheetId: this.spreadsheetId,
         ranges: [quoteTitle(title)],
@@ -315,7 +351,7 @@ export class SheetsApi implements SheetsApiLike {
   }
 
   async appendValues(range: string, values: unknown[][]): Promise<void> {
-    await this.call(() =>
+    await this.call("appendValues", "write", () =>
       this.api.spreadsheets.values.append({
         spreadsheetId: this.spreadsheetId,
         range,
