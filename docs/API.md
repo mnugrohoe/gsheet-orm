@@ -119,7 +119,7 @@ await db.readMany([Account, Category, Budget, Debt]);
 const accounts = await Account.findMany(); // the rows are already here, no request
 ```
 
-- `maxAgeMs` (default 5000): how long a model keeps its rows. They are used once, by the next read, and forgotten by any write through that model, so a read never sees older data than it would have fetched itself.
+- `maxAgeMs` (default 5000): how long a model keeps its rows. They are used once, by the next read, and forgotten by any write through that model, so a read never sees older data than `maxAgeMs`. Reads that ask for `fresh` take them too.
 - A model with a fresh `cache`, a sharded model (its rows sit in several spreadsheets) and a driver that cannot plan a read (`Driver.readPlan` is optional) read for themselves, as before.
 - It fetches only. Nothing is written and no result is returned; errors from Google throw as for any read.
 

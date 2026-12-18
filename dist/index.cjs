@@ -1525,7 +1525,7 @@ var Model = class {
     const ttl = this.opts.cache ? this.opts.cache.ttlMs : 0;
     if (!fresh && ttl && this.cache && Date.now() - this.cache.at < ttl) return this.cache.rows;
     const counts = this.header.map((col) => !this.fields[col]?.computed);
-    const primed = !fresh && this.primed && this.primed.until > Date.now() ? this.primed.raw : void 0;
+    const primed = this.primed && this.primed.until > Date.now() ? this.primed.raw : void 0;
     this.primed = void 0;
     const rows = (primed ?? await this.driver.read()).filter((r) => r.values.some((v, i) => counts[i] !== false && v !== "" && v != null && v !== false)).map((r) => ({ rowNum: r.rowNum, row: this.toRow(r.values) }));
     if (this.opts.healIds ?? this.idColumn === "id") {

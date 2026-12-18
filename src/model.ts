@@ -290,7 +290,8 @@ export class Model<S extends Schema = Schema> {
     // not make a row: a cleared formula row (or one whose formulas show "0") is not data, and must not
     // be given an id.
     const counts = this.header.map((col) => !this.fields[col]?.computed);
-    const primed = !fresh && this.primed && this.primed.until > Date.now() ? this.primed.raw : undefined;
+    // rows fetched ahead count as fresh: they were read just now, for this read, and any write has forgotten them
+    const primed = this.primed && this.primed.until > Date.now() ? this.primed.raw : undefined;
     this.primed = undefined;
     const rows = (primed ?? (await this.driver!.read()))
       .filter((r) => r.values.some((v, i) => counts[i] !== false && v !== "" && v != null && v !== false))
