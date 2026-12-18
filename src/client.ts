@@ -90,6 +90,8 @@ export interface SheetsApiLike {
   listSheets(): Promise<SheetMeta[]>;
   batchUpdate(requests: unknown[]): Promise<any>;
   getValues(range: string): Promise<unknown[][]>;
+  /** Optional: many ranges in one request (`db.readMany`); one array of rows per range, in order. */
+  batchGetValues?(ranges: string[]): Promise<unknown[][][]>;
   updateValues(range: string, values: unknown[][]): Promise<void>;
   /** `input` "USER_ENTERED" parses the values like typing (used for formulas only). Default "RAW". */
   batchUpdateValues(data: { range: string; values: unknown[][] }[], input?: "RAW" | "USER_ENTERED"): Promise<void>;
@@ -284,6 +286,20 @@ export class SheetsApi implements SheetsApiLike {
       }),
     );
     return (res.data.values as unknown[][] | undefined) ?? [];
+  }
+
+  /** Many ranges in one read request: one array of rows per range, in the order asked. */
+  async batchGetValues(ranges: string[]): Promise<unknown[][][]> {
+    if (!ranges.length) return [];
+    const res = await this.call("batchGetValues", "read", () =>
+      this.api.spreadsheets.values.batchGet({
+        spreadsheetId: this.spreadsheetId,
+        ranges,
+        valueRenderOption: "UNFORMATTED_VALUE",
+      }),
+    );
+    const found = (res.data.valueRanges ?? []) as { values?: unknown[][] }[];
+    return ranges.map((_, i) => found[i]?.values ?? []);
   }
 
   async updateValues(range: string, values: unknown[][]): Promise<void> {

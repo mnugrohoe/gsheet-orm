@@ -221,6 +221,21 @@ var SheetsApi = class {
     );
     return res.data.values ?? [];
   }
+  /** Many ranges in one read request: one array of rows per range, in the order asked. */
+  async batchGetValues(ranges) {
+    if (!ranges.length) return [];
+    const res = await this.call(
+      "batchGetValues",
+      "read",
+      () => this.api.spreadsheets.values.batchGet({
+        spreadsheetId: this.spreadsheetId,
+        ranges,
+        valueRenderOption: "UNFORMATTED_VALUE"
+      })
+    );
+    const found = res.data.valueRanges ?? [];
+    return ranges.map((_, i) => found[i]?.values ?? []);
+  }
   async updateValues(range, values) {
     await this.call(
       "updateValues",
@@ -698,9 +713,12 @@ var SheetDriver = class {
     if (requests.length) await this.api.batchUpdate(requests);
     return next;
   }
+  async readPlan() {
+    return { range: `${this.q}!A2:${colLetter(this.width)}`, rows: (values) => values.map((v, i) => ({ rowNum: i + 2, values: v })) };
+  }
   async read() {
-    const values = await this.api.getValues(`${this.q}!A2:${colLetter(this.width)}`);
-    return values.map((v, i) => ({ rowNum: i + 2, values: v }));
+    const plan = await this.readPlan();
+    return plan.range ? plan.rows(await this.api.getValues(plan.range)) : [];
   }
   async append(rows) {
     if (!rows.length) return;
@@ -977,17 +995,19 @@ var TableDriver = class {
       );
     }
   }
-  async read() {
+  async readPlan() {
     const meta = await this.fetchMeta();
     const r = meta.range;
     const firstRow = r.startRowIndex + 2;
     const lastRow = r.endRowIndex - (meta.hasFooter ? 1 : 0);
-    if (lastRow < firstRow) return [];
+    const rows = (values) => values.map((v, i) => ({ rowNum: firstRow + i, values: v }));
+    if (lastRow < firstRow) return { range: null, rows };
     const q = quoteSheet(meta.sheetTitle);
-    const values = await this.api.getValues(
-      `${q}!${colLetter(r.startColumnIndex + 1)}${firstRow}:${colLetter(r.endColumnIndex)}${lastRow}`
-    );
-    return values.map((v, i) => ({ rowNum: firstRow + i, values: v }));
+    return { range: `${q}!${colLetter(r.startColumnIndex + 1)}${firstRow}:${colLetter(r.endColumnIndex)}${lastRow}`, rows };
+  }
+  async read() {
+    const plan = await this.readPlan();
+    return plan.range ? plan.rows(await this.api.getValues(plan.range)) : [];
   }
   width(meta) {
     return meta.range.endColumnIndex - meta.range.startColumnIndex;
@@ -1352,6 +1372,8 @@ var Model = class {
   header = [];
   ready;
   cache;
+  /** Rows fetched ahead by `db.readMany`: the next read takes them once, unless they are older than `until`. */
+  primed;
   /** A new row id, from `generateId` when given. */
   newId() {
     return this.opts.generateId ? this.opts.generateId() : (0, import_node_crypto.randomUUID)();
@@ -1503,7 +1525,9 @@ var Model = class {
     const ttl = this.opts.cache ? this.opts.cache.ttlMs : 0;
     if (!fresh && ttl && this.cache && Date.now() - this.cache.at < ttl) return this.cache.rows;
     const counts = this.header.map((col) => !this.fields[col]?.computed);
-    const rows = (await this.driver.read()).filter((r) => r.values.some((v, i) => counts[i] !== false && v !== "" && v != null && v !== false)).map((r) => ({ rowNum: r.rowNum, row: this.toRow(r.values) }));
+    const primed = !fresh && this.primed && this.primed.until > Date.now() ? this.primed.raw : void 0;
+    this.primed = void 0;
+    const rows = (primed ?? await this.driver.read()).filter((r) => r.values.some((v, i) => counts[i] !== false && v !== "" && v != null && v !== false)).map((r) => ({ rowNum: r.rowNum, row: this.toRow(r.values) }));
     if (this.opts.healIds ?? this.idColumn === "id") {
       const orphans = rows.filter((r) => !r.row.id);
       if (orphans.length) {
@@ -1528,6 +1552,27 @@ var Model = class {
   }
   invalidate() {
     this.cache = void 0;
+    this.primed = void 0;
+  }
+  /**
+   * For `db.readMany`: connects, and says which range this model would read, with a function that takes the fetched values. Null
+   * when there is nothing to fetch (the model's cache is fresh, the driver cannot plan a read, or the Table is empty).
+   * @internal
+   */
+  async prefetch(maxAgeMs) {
+    await this.sync();
+    const ttl = this.opts.cache ? this.opts.cache.ttlMs : 0;
+    if (ttl && this.cache && Date.now() - this.cache.at < ttl) return null;
+    const plan = await this.driver.readPlan?.();
+    if (!plan) return null;
+    const take = (values) => {
+      this.primed = { raw: plan.rows(values), until: Date.now() + maxAgeMs };
+    };
+    if (plan.range === null) {
+      take([]);
+      return null;
+    }
+    return { api: this.getApi(), range: plan.range, take };
   }
   /* ------------------------------ validation ------------------------------ */
   normalize(key, def, v) {
@@ -2294,6 +2339,28 @@ var GSheetDB = class {
         );
       return this.apiFor(id);
     });
+  }
+  /**
+   * Reads many models ahead in as few requests as it can: the ranges of the models in one spreadsheet go out in one
+   * `values.batchGet`, and each model keeps its rows for its next read (once, and only for `maxAgeMs`, 5 s by default).
+   * A page that needs ten models spends one read request on their rows instead of ten. Sharded models read as usual
+   * (their rows sit in several spreadsheets); a model with a fresh `cache` is left alone. Nothing changes for the
+   * code that reads afterwards: `findMany` and the rest work the same, they just find the rows ready.
+   */
+  async readMany(models, opts = {}) {
+    const maxAge = opts.maxAgeMs ?? 5e3;
+    const plans = (await Promise.all(models.map((m) => m instanceof Model ? m.prefetch(maxAge) : null))).filter((p) => p !== null);
+    const byApi = /* @__PURE__ */ new Map();
+    for (const plan of plans) byApi.set(plan.api, [...byApi.get(plan.api) ?? [], plan]);
+    await Promise.all(
+      [...byApi].map(async ([api, group]) => {
+        for (let i = 0; i < group.length; i += 100) {
+          const part = group.slice(i, i + 100);
+          const values = api.batchGetValues ? await api.batchGetValues(part.map((p) => p.range)) : await Promise.all(part.map((p) => api.getValues(p.range)));
+          part.forEach((p, j) => p.take(values[j] ?? []));
+        }
+      })
+    );
   }
   /**
    * Copies tabs from another spreadsheet (a report, a dashboard) into this one, with formats, charts and

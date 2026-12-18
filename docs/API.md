@@ -110,6 +110,19 @@ const Orders = db.model("orders", { date: { type: "date", required: true } }, { 
 
 Same as `db.model(name, schema, { partitionBy, shards })`, always using the `shards` you pass. Use it, or pass `shards` in the model options, when one model needs its own shard list. See [Sharding](#sharding-one-model-over-many-spreadsheets).
 
+### `db.readMany(models, options?)`
+
+Reads many models ahead in as few requests as possible. The ranges of the models that live in one spreadsheet go out in one `values.batchGet`, and each model keeps its rows for its next read. A page that needs ten models then spends one read request on their rows instead of ten (the layout read is shared as before; set `metaTtlMs` to reuse it).
+
+```ts
+await db.readMany([Account, Category, Budget, Debt]);
+const accounts = await Account.findMany(); // the rows are already here, no request
+```
+
+- `maxAgeMs` (default 5000): how long a model keeps its rows. They are used once, by the next read, and forgotten by any write through that model, so a read never sees older data than it would have fetched itself.
+- A model with a fresh `cache`, a sharded model (its rows sit in several spreadsheets) and a driver that cannot plan a read (`Driver.readPlan` is optional) read for themselves, as before.
+- It fetches only. Nothing is written and no result is returned; errors from Google throw as for any read.
+
 ### `db.copySheets(options)`
 
 Copies tabs from another spreadsheet into this one (or into `to`), with their formats, charts and pivot tables. Use it to bring a report or dashboard tab over to a new spreadsheet. Google's copy turns every reference to a tab or Table that is not part of the copy into `#REF!`, so `copySheets` writes each formula again from the source text, after your `replace` list, and rebuilds the charts and pivot tables that read other tabs.

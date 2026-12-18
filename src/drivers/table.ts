@@ -289,17 +289,20 @@ export class TableDriver implements Driver {
     }
   }
 
-  async read(): Promise<RawRow[]> {
+  async readPlan(): Promise<{ range: string | null; rows(values: unknown[][]): RawRow[] }> {
     const meta = await this.fetchMeta();
     const r = meta.range;
     const firstRow = r.startRowIndex + 2; // 1-based, first row after the header
     const lastRow = r.endRowIndex - (meta.hasFooter ? 1 : 0); // 1-based, inclusive
-    if (lastRow < firstRow) return [];
+    const rows = (values: unknown[][]) => values.map((v, i) => ({ rowNum: firstRow + i, values: v }));
+    if (lastRow < firstRow) return { range: null, rows };
     const q = quoteSheet(meta.sheetTitle);
-    const values = await this.api.getValues(
-      `${q}!${colLetter(r.startColumnIndex + 1)}${firstRow}:${colLetter(r.endColumnIndex)}${lastRow}`,
-    );
-    return values.map((v, i) => ({ rowNum: firstRow + i, values: v }));
+    return { range: `${q}!${colLetter(r.startColumnIndex + 1)}${firstRow}:${colLetter(r.endColumnIndex)}${lastRow}`, rows };
+  }
+
+  async read(): Promise<RawRow[]> {
+    const plan = await this.readPlan();
+    return plan.range ? plan.rows(await this.api.getValues(plan.range)) : [];
   }
 
   private width(meta: TableMeta) {

@@ -1,4 +1,4 @@
-import { SheetsApi, lazySheets, type ClientOptions } from "./client.js";
+import { SheetsApi, lazySheets, type ClientOptions, type SheetsApiLike } from "./client.js";
 import { copySheets, type CopySheetsOptions, type CopySheetsResult } from "./copy.js";
 import { GSheetError } from "./errors.js";
 import { Model } from "./model.js";
@@ -104,6 +104,30 @@ export class GSheetDB {
         );
       return this.apiFor(id);
     });
+  }
+
+  /**
+   * Reads many models ahead in as few requests as it can: the ranges of the models in one spreadsheet go out in one
+   * `values.batchGet`, and each model keeps its rows for its next read (once, and only for `maxAgeMs`, 5 s by default).
+   * A page that needs ten models spends one read request on their rows instead of ten. Sharded models read as usual
+   * (their rows sit in several spreadsheets); a model with a fresh `cache` is left alone. Nothing changes for the
+   * code that reads afterwards: `findMany` and the rest work the same, they just find the rows ready.
+   */
+  async readMany(models: (Model<any> | ShardedModel<any>)[], opts: { maxAgeMs?: number } = {}): Promise<void> {
+    const maxAge = opts.maxAgeMs ?? 5000;
+    const plans = (await Promise.all(models.map((m) => (m instanceof Model ? m.prefetch(maxAge) : null)))).filter((p): p is NonNullable<typeof p> => p !== null);
+    const byApi = new Map<SheetsApiLike, typeof plans>();
+    for (const plan of plans) byApi.set(plan.api, [...(byApi.get(plan.api) ?? []), plan]);
+    await Promise.all(
+      [...byApi].map(async ([api, group]) => {
+        // the API takes many ranges; 100 at a time keeps the request line short
+        for (let i = 0; i < group.length; i += 100) {
+          const part = group.slice(i, i + 100);
+          const values = api.batchGetValues ? await api.batchGetValues(part.map((p) => p.range)) : await Promise.all(part.map((p) => api.getValues(p.range)));
+          part.forEach((p, j) => p.take(values[j] ?? []));
+        }
+      }),
+    );
   }
 
   /**

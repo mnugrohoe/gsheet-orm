@@ -65,7 +65,7 @@ db.model("transaction", schema, {
 });
 ```
 
-`await model.arrange()` moves the columns into schema order (fields as declared, unknown columns, then the id when `idPosition: "last"`); `check().ordered` says whether it is needed. `db.copySheets({ from, sheets, replace, sheetMap, pivot, chart })` copies report tabs from another spreadsheet and rewrites their formulas, charts and pivot tables for the new tables.
+`await model.arrange()` moves the columns into schema order (fields as declared, unknown columns, then the id when `idPosition: "last"`); `check().ordered` says whether it is needed. `await db.readMany([A, B, C], { maxAgeMs })` fetches the rows of many models in one `batchGet` per spreadsheet and hands each to its next read (once; any write forgets them), so a page that reads many models costs one read request. `db.copySheets({ from, sheets, replace, sheetMap, pivot, chart })` copies report tabs from another spreadsheet and rewrites their formulas, charts and pivot tables for the new tables.
 
 An app with many models should wrap `db.model` once with its defaults (a `defineModel(name, schema)` helper that returns a lazy getter), so every model gets the same options and the client is only built on first use.
 

@@ -242,6 +242,7 @@ Every method has a full description and examples in [docs/API.md](./docs/API.md)
 | `sync()`                                       | `void` (runs automatically)      | [model.source and sync](./docs/API.md#modelsource-and-modelsync) |
 | `check()`                                      | missing and extra columns, read-only | [model.check](./docs/API.md#modelcheck)                       |
 | `arrange()`                                    | the columns in schema order       | [model.arrange](./docs/API.md#modelarrange)                     |
+| `db.readMany(models, { maxAgeMs })`            | `void`, reads many models in one request    | [db.readMany](./docs/API.md#dbreadmanymodels-options)  |
 | `db.copySheets({ from, sheets, replace })`     | copies report tabs from another spreadsheet | [db.copySheets](./docs/API.md#dbcopysheetsoptions)     |
 
 `where` accepts equality, operators (`eq ne gt gte lt lte in notIn contains startsWith endsWith`), or a predicate `(row) => boolean`. See [where](./docs/API.md#where).

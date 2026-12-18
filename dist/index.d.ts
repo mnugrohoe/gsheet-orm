@@ -1,6 +1,6 @@
 import { sheets_v4 } from '@googleapis/sheets';
-import { W as Where, O as OrderBy, S as Schema, M as ModelOptions, a as StructureCheck, F as FindOptions, R as Row, C as CreateInput, U as UpdateInput, b as SaveInput, D as Driver, c as DateFormat, d as ColumnSpec, e as RawRow, f as Cell, g as RowUpdate } from './types-BK6pNUW2.js';
-export { h as FieldDef, i as FieldType, j as FormulaCell, I as InferRow, k as Operator, l as SystemFields, m as WritableKeys, n as cellRuns, o as isFormula, r as renderFormula } from './types-BK6pNUW2.js';
+import { W as Where, O as OrderBy, S as Schema, M as ModelOptions, a as StructureCheck, F as FindOptions, R as Row, C as CreateInput, U as UpdateInput, b as SaveInput, D as Driver, c as DateFormat, d as ColumnSpec, e as RawRow, f as Cell, g as RowUpdate } from './types-BgF6LFiN.js';
+export { h as FieldDef, i as FieldType, j as FormulaCell, I as InferRow, k as Operator, l as SystemFields, m as WritableKeys, n as cellRuns, o as isFormula, r as renderFormula } from './types-BgF6LFiN.js';
 
 interface ClientOptions {
     /** Default spreadsheet. Optional when every model passes its own (or uses shards). */
@@ -83,6 +83,8 @@ interface SheetsApiLike {
     listSheets(): Promise<SheetMeta[]>;
     batchUpdate(requests: unknown[]): Promise<any>;
     getValues(range: string): Promise<unknown[][]>;
+    /** Optional: many ranges in one request (`db.readMany`); one array of rows per range, in order. */
+    batchGetValues?(ranges: string[]): Promise<unknown[][][]>;
     updateValues(range: string, values: unknown[][]): Promise<void>;
     /** `input` "USER_ENTERED" parses the values like typing (used for formulas only). Default "RAW". */
     batchUpdateValues(data: {
@@ -115,6 +117,8 @@ declare class SheetsApi implements SheetsApiLike {
     private fetchSheets;
     batchUpdate(requests: unknown[]): Promise<any>;
     getValues(range: string): Promise<unknown[][]>;
+    /** Many ranges in one read request: one array of rows per range, in the order asked. */
+    batchGetValues(ranges: string[]): Promise<unknown[][][]>;
     updateValues(range: string, values: unknown[][]): Promise<void>;
     batchUpdateValues(data: {
         range: string;
@@ -261,6 +265,8 @@ declare class Model<S extends Schema = Schema> {
     private header;
     private ready?;
     private cache?;
+    /** Rows fetched ahead by `db.readMany`: the next read takes them once, unless they are older than `until`. */
+    private primed?;
     constructor(name: string, schema: S, opts: ModelOptions, getApi: () => SheetsApiLike);
     /** A new row id, from `generateId` when given. */
     private newId;
@@ -303,6 +309,16 @@ declare class Model<S extends Schema = Schema> {
     private toPatch;
     private load;
     private invalidate;
+    /**
+     * For `db.readMany`: connects, and says which range this model would read, with a function that takes the fetched values. Null
+     * when there is nothing to fetch (the model's cache is fresh, the driver cannot plan a read, or the Table is empty).
+     * @internal
+     */
+    prefetch(maxAgeMs: number): Promise<{
+        api: SheetsApiLike;
+        range: string;
+        take: (values: unknown[][]) => void;
+    } | null>;
     private normalize;
     private requireValue;
     private assertKnown;
@@ -540,6 +556,16 @@ declare class GSheetDB {
     model<const S extends Schema>(name: string, schema: S, opts: PartitionedModelOptions): ShardedModel<S>;
     model<const S extends Schema>(name: string, schema: S, opts?: ModelOptions): Model<S>;
     /**
+     * Reads many models ahead in as few requests as it can: the ranges of the models in one spreadsheet go out in one
+     * `values.batchGet`, and each model keeps its rows for its next read (once, and only for `maxAgeMs`, 5 s by default).
+     * A page that needs ten models spends one read request on their rows instead of ten. Sharded models read as usual
+     * (their rows sit in several spreadsheets); a model with a fresh `cache` is left alone. Nothing changes for the
+     * code that reads afterwards: `findMany` and the rest work the same, they just find the rows ready.
+     */
+    readMany(models: (Model<any> | ShardedModel<any>)[], opts?: {
+        maxAgeMs?: number;
+    }): Promise<void>;
+    /**
      * Copies tabs from another spreadsheet (a report, a dashboard) into this one, with formats, charts and
      * pivot tables, and repairs the references copyTo breaks. See `CopySheetsOptions`.
      */
@@ -613,6 +639,10 @@ declare class TableDriver implements Driver {
      * form it returns them (for example `=Person[Name]`). New columns get the default column type in Sheets.
      */
     private addColumns;
+    readPlan(): Promise<{
+        range: string | null;
+        rows(values: unknown[][]): RawRow[];
+    }>;
     read(): Promise<RawRow[]>;
     private width;
     append(rows: Cell[][]): Promise<void>;
@@ -642,6 +672,10 @@ declare class SheetDriver implements Driver {
         migrate: boolean;
     }): Promise<string[]>;
     arrange(order: string[]): Promise<string[]>;
+    readPlan(): Promise<{
+        range: string | null;
+        rows(values: unknown[][]): RawRow[];
+    }>;
     read(): Promise<RawRow[]>;
     append(rows: Cell[][]): Promise<void>;
     update(rows: RowUpdate[]): Promise<void>;

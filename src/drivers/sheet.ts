@@ -94,9 +94,13 @@ export class SheetDriver implements Driver {
     return next;
   }
 
+  async readPlan(): Promise<{ range: string | null; rows(values: unknown[][]): RawRow[] }> {
+    return { range: `${this.q}!A2:${colLetter(this.width)}`, rows: (values) => values.map((v, i) => ({ rowNum: i + 2, values: v })) };
+  }
+
   async read(): Promise<RawRow[]> {
-    const values = await this.api.getValues(`${this.q}!A2:${colLetter(this.width)}`);
-    return values.map((v, i) => ({ rowNum: i + 2, values: v }));
+    const plan = await this.readPlan();
+    return plan.range ? plan.rows(await this.api.getValues(plan.range)) : [];
   }
 
   async append(rows: Cell[][]): Promise<void> {

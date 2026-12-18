@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { SheetsApiLike } from "./client.js";
 import { deserialize, serialize } from "./codec.js";
-import type { Cell, ColumnSpec, Driver } from "./drivers/driver.js";
+import type { Cell, ColumnSpec, Driver, RawRow } from "./drivers/driver.js";
 import { moveColumnRequests } from "./drivers/arrange.js";
 import { resolveDriver } from "./drivers/resolve.js";
 import { GSheetError } from "./errors.js";
@@ -52,6 +52,8 @@ export class Model<S extends Schema = Schema> {
   private header: string[] = [];
   private ready?: Promise<void>;
   private cache?: { at: number; rows: Loaded<S>[] };
+  /** Rows fetched ahead by `db.readMany`: the next read takes them once, unless they are older than `until`. */
+  private primed?: { raw: RawRow[]; until: number };
 
   constructor(
     readonly name: string,
@@ -288,7 +290,9 @@ export class Model<S extends Schema = Schema> {
     // not make a row: a cleared formula row (or one whose formulas show "0") is not data, and must not
     // be given an id.
     const counts = this.header.map((col) => !this.fields[col]?.computed);
-    const rows = (await this.driver!.read())
+    const primed = !fresh && this.primed && this.primed.until > Date.now() ? this.primed.raw : undefined;
+    this.primed = undefined;
+    const rows = (primed ?? (await this.driver!.read()))
       .filter((r) => r.values.some((v, i) => counts[i] !== false && v !== "" && v != null && v !== false))
       .map((r) => ({ rowNum: r.rowNum, row: this.toRow(r.values) }));
 
@@ -320,6 +324,28 @@ export class Model<S extends Schema = Schema> {
 
   private invalidate() {
     this.cache = undefined;
+    this.primed = undefined;
+  }
+
+  /**
+   * For `db.readMany`: connects, and says which range this model would read, with a function that takes the fetched values. Null
+   * when there is nothing to fetch (the model's cache is fresh, the driver cannot plan a read, or the Table is empty).
+   * @internal
+   */
+  async prefetch(maxAgeMs: number): Promise<{ api: SheetsApiLike; range: string; take: (values: unknown[][]) => void } | null> {
+    await this.sync();
+    const ttl = this.opts.cache ? this.opts.cache.ttlMs : 0;
+    if (ttl && this.cache && Date.now() - this.cache.at < ttl) return null;
+    const plan = await this.driver!.readPlan?.();
+    if (!plan) return null;
+    const take = (values: unknown[][]) => {
+      this.primed = { raw: plan.rows(values), until: Date.now() + maxAgeMs };
+    };
+    if (plan.range === null) {
+      take([]);
+      return null;
+    }
+    return { api: this.getApi(), range: plan.range, take };
   }
 
   /* ------------------------------ validation ------------------------------ */

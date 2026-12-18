@@ -49,6 +49,14 @@ interface Driver {
     }): Promise<string[]>;
     /** All data rows (header and footer excluded). May include blank rows. */
     read(): Promise<RawRow[]>;
+    /**
+     * Optional: the range `read()` would fetch and how to turn its values into rows, so `db.readMany` can fetch the ranges of
+     * many models in one request. `range` is null when there is nothing to fetch (a Table with no body rows).
+     */
+    readPlan?(): Promise<{
+        range: string | null;
+        rows(values: unknown[][]): RawRow[];
+    }>;
     append(rows: Cell[][]): Promise<void>;
     /** Writes only the given cells of each row. See `RowUpdate`. */
     update(rows: RowUpdate[]): Promise<void>;
